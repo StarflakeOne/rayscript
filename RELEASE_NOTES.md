@@ -1,5 +1,29 @@
 # Release Notes
 
+## 0.2.0
+
+Write and see the scene side by side: building on save, a live preview while typing, a RayScript workspace and models from files and from the .blend file.
+
+### Building
+- **Build on Save**: the scene is rebuilt when the scene file, or a file it includes, is saved, from Blender or from any other editor.
+- **Live Preview**: while you type in Blender's Text Editor, a quick preview is built each time you pause. Saving builds at full quality.
+- Choosing a scene file builds it right away.
+
+### Workspace and Text Editor
+- **Open Workspace** makes a **RayScript** workspace with the scene file in the Text Editor next to the rendered camera view.
+- **Cmd+S** / **Ctrl+S** in the Text Editor saves the scene file and builds.
+- **Ctrl+Space** completes RayScript's functions and the names in the file, with their arguments.
+- The Text Editor's footer shows the last build or the error, and building or saving selects the line with the error.
+
+### Language
+- **mesh()**: models from glTF, OBJ, PLY and STL files, with their materials.
+- **blender_object()**: objects modelled in the .blend file, with their modifiers.
+- Both work like shapes: transformations, materials and CSG.
+- Paths in include, environment and mesh are relative to the file they are written in.
+
+### Next
+- Rendering with Cycles on the GPU, depth of field, an orthographic camera and POV-Ray-style lights without falloff (0.3.0).
+
 ## 0.1.0
 
 The first version: scenes written as POV-Ray-style Python, built in Blender with a button.
@@ -17,6 +41,3 @@ The first version: scenes written as POV-Ray-style Python, built in Blender with
 ### Blender
 - **Panel** in the 3D Viewport's sidebar: pick the scene file, **Build Scene**, and clear. Errors show the file, line and message, and leave the scene as it was.
 - Everything built goes into the **RayScript** collection and is replaced by the next build.
-
-### Next
-- Rebuilding when the scene file is saved (0.2.0), then rendering with Cycles on the GPU (0.3.0).

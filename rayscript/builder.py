@@ -11,21 +11,23 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import geometry, language, materials
+from . import geometry, language, materials, sources
 
 TAG = materials.TAG
 COLLECTION_NAME = "RayScript"
 CUTTERS_NAME = "RayScript Cutters"
 WORLD_NAME = "RayScript World"
 EMIT_NAME = "__rayscript_emit__"
+PREVIEW_MIN_SEGMENTS = 12
 
 
 class SceneError(Exception):
     """A scene file failed. file/line point at the scene file, when known."""
 
-    def __init__(self, message, file=None, line=None):
+    def __init__(self, message, file=None, line=None, files=()):
         super().__init__(message)
         self.message, self.file, self.line = message, file, line
+        self.files = set(files)  # scene files involved, so they can be watched
 
     def __str__(self):
         where = ""
@@ -57,36 +59,42 @@ class _EmitBareShapes(ast.NodeTransformer):
 
 
 class _Runner:
-    def __init__(self, ctx):
+    def __init__(self, ctx, texts):
         self.ctx = ctx
+        self.texts = texts or {}
         self.files = set()
         self.ns = language.namespace()
         self.ns[EMIT_NAME] = ctx.emit
         self.ns["include"] = self.include
         self.ns["__builtins__"] = __builtins__
-        self._dir_stack = []
+
+    def _source(self, path):
+        """Unsaved editor text wins over the file on disk."""
+        if path in self.texts:
+            return self.texts[path]
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
 
     def run(self, path):
         path = os.path.abspath(path)
-        try:
-            with open(path, encoding="utf-8") as fh:
-                source = fh.read()
-        except OSError as exc:
-            raise SceneError(f"cannot read file: {exc.strerror}", path) from None
+        source = self._source(path)
         self.files.add(path)
         tree = ast.parse(source, filename=path)
         tree = ast.fix_missing_locations(_EmitBareShapes().visit(tree))
         code = compile(tree, path, "exec")
-        self._dir_stack.append(os.path.dirname(path))
+        outer_dir = self.ctx.base_dir
+        self.ctx.base_dir = os.path.dirname(path)
         try:
             self.ns["__file__"] = path
             exec(code, self.ns)
         finally:
-            self._dir_stack.pop()
+            self.ctx.base_dir = outer_dir
 
     def include(self, path):
         """Run another scene file in the same namespace, as POV-Ray's #include."""
-        full = os.path.join(self._dir_stack[-1], os.path.expanduser(str(path)))
+        full = self.ctx.resolve(path)
+        if not os.path.isfile(full):
+            raise ValueError(f"include file not found: {path}")
         self.run(full)
 
 
@@ -101,28 +109,27 @@ def _locate_error(exc, files):
     return found
 
 
-def run_file(path):
-    """Execute a scene file and return its description (a language.Context)."""
+def run_file(path, texts=None):
+    """Execute a scene file and return (description, files it used).
+
+    texts maps file paths to editor contents that replace the files on disk.
+    """
+    path = os.path.abspath(path)
     ctx = language.Context()
-    runner = _Runner(ctx)
+    runner = _Runner(ctx, texts)
     language.begin(ctx)
     try:
         runner.run(path)
-    except SceneError:
-        raise
+    except OSError as exc:
+        raise SceneError(f"cannot read file: {exc.strerror}", path, files={path}) from None
     except Exception as exc:
         file, line = _locate_error(exc, runner.files)
         msg = exc.msg if isinstance(exc, SyntaxError) else str(exc)
-        raise SceneError(f"{type(exc).__name__}: {msg}", file, line) from None
+        raise SceneError(f"{type(exc).__name__}: {msg}", file, line,
+                         files=runner.files | {path}) from None
     finally:
         language.end()
-    if ctx.world and ctx.world.image:
-        image = os.path.join(os.path.dirname(os.path.abspath(path)),
-                             os.path.expanduser(ctx.world.image))
-        if not os.path.isfile(image):
-            raise SceneError(f"environment image not found: {ctx.world.image}", path)
-        ctx.world.image = image
-    return ctx
+    return ctx, runner.files
 
 
 # ---------------------------------------------------------------------------
@@ -179,9 +186,20 @@ def clear(scene):
 # Realising shapes
 # ---------------------------------------------------------------------------
 
+# Shapes whose meshes are always closed, so the fast Manifold solver can cut them.
+_CLOSED_KINDS = {"box", "cone", "cylinder", "plane", "sphere", "torus"}
+
+
+def _is_closed(shape):
+    if shape.children:
+        return all(_is_closed(child) for child in shape.children)
+    return shape.kind in _CLOSED_KINDS and not shape.params.get("open")
+
+
 class _Realizer:
-    def __init__(self, ctx, coll, cutters):
+    def __init__(self, ctx, coll, cutters, preview):
         self.ctx, self.coll, self.cutters = ctx, coll, cutters
+        self.preview = preview
         self.materials = materials.MaterialCache()
         self.count = 0
 
@@ -191,9 +209,13 @@ class _Realizer:
         self.count += 1
         return obj
 
-    def _mesh_object(self, shape, matrix, mat, coll):
+    def _segments(self, shape):
+        seg = shape.params.get("segments") or self.ctx.segments
+        return max(seg // 2, PREVIEW_MIN_SEGMENTS) if self.preview else seg
+
+    def _primitive_mesh(self, shape, name):
         p = shape.params
-        seg = p.get("segments") or self.ctx.segments
+        seg = self._segments(shape)
         bm = bmesh.new()
         try:
             if shape.kind == "sphere":
@@ -209,13 +231,28 @@ class _Realizer:
                 geometry.build_plane(bm, p["normal"], p["distance"])
             else:
                 raise ValueError(f"unknown shape {shape.kind}")
-            name = shape.name or shape.kind
             mesh = bpy.data.meshes.new(name)
-            mesh[TAG] = True
             bm.to_mesh(mesh)
         finally:
             bm.free()
-        mesh.materials.append(self.materials.get(mat or materials.DEFAULT_MATERIAL))
+        return mesh
+
+    def _mesh_object(self, shape, matrix, mat, coll):
+        name = shape.name or shape.kind
+        if shape.kind == "mesh":
+            mesh = sources.load_file(shape.params["path"]).copy()
+            mesh.name = name
+        elif shape.kind == "blender_object":
+            mesh = sources.mesh_from_object(shape.params["object"])
+            mesh.name = name
+        else:
+            mesh = self._primitive_mesh(shape, name)
+        mesh[TAG] = True
+        # Models keep their own materials unless the scene gives one.
+        if mat or not any(mesh.materials):
+            mesh.materials.clear()
+            mesh.polygons.foreach_set("material_index", [0] * len(mesh.polygons))
+            mesh.materials.append(self.materials.get(mat or materials.DEFAULT_MATERIAL))
         obj = bpy.data.objects.new(name, mesh)
         obj.matrix_world = geometry.matrix_to_blender(matrix)
         return self._link(obj, coll)
@@ -238,8 +275,10 @@ class _Realizer:
 
         # merge, difference, intersection (and union inside them): booleans
         # stacked on the first shape, with the others as hidden cutters.
+        # Preview builds use the fast Manifold solver where every shape is closed.
         operation = {"union": 'UNION', "merge": 'UNION',
                      "difference": 'DIFFERENCE', "intersection": 'INTERSECT'}[shape.kind]
+        solver = 'MANIFOLD' if self.preview and _is_closed(shape) else 'EXACT'
         base = self.realize(shape.children[0], matrix, mat, True, coll)
         for child in shape.children[1:]:
             cutter = self.realize(child, matrix, mat, True, self.cutters)
@@ -248,7 +287,7 @@ class _Realizer:
             mod.operation = operation
             mod.operand_type = 'OBJECT'
             mod.object = cutter
-            mod.solver = 'EXACT'
+            mod.solver = solver
             mod.material_mode = 'TRANSFER'
         if shape.name:
             base.name = shape.name
@@ -337,17 +376,24 @@ def _make_world(ctx, scene):
 # Entry point
 # ---------------------------------------------------------------------------
 
-def build(path, scene):
-    """Run the scene file and rebuild the scene. Returns (object count, seconds).
+class BuildResult:
+    def __init__(self, count, seconds, files):
+        self.count, self.seconds, self.files = count, seconds, files
 
-    Raises SceneError and leaves the previous scene in place if the file fails.
+
+def build(path, scene, texts=None, preview=False):
+    """Run the scene file and rebuild the scene.
+
+    texts maps file paths to unsaved editor contents. preview builds faster at
+    lower quality. Raises SceneError and leaves the previous scene in place if
+    the file fails.
     """
     start = time.perf_counter()
-    ctx = run_file(path)
+    ctx, files = run_file(path, texts)
     clear(scene)
     coll, cutters = _ensure_collections(scene)
     try:
-        realizer = _Realizer(ctx, coll, cutters)
+        realizer = _Realizer(ctx, coll, cutters, preview)
         for shape in ctx.shapes:
             realizer.realize(shape, Matrix.Identity(4), None, False, coll)
         _make_camera(ctx, coll, scene)
@@ -357,5 +403,5 @@ def build(path, scene):
         raise
     except Exception as exc:
         print(traceback.format_exc(), file=sys.stderr)
-        raise SceneError(f"{type(exc).__name__}: {exc}", path) from None
-    return realizer.count, time.perf_counter() - start
+        raise SceneError(f"{type(exc).__name__}: {exc}", path, files=files) from None
+    return BuildResult(realizer.count, time.perf_counter() - start, files)

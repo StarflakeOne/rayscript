@@ -9,11 +9,16 @@ angles are in degrees.
 """
 
 import math
+import os
 import random
 
+import bpy
 from mathutils import Matrix, Vector
 
-from . import materials
+from . import materials, sources
+
+MESH_FILE_TYPES = (".glb", ".gltf", ".obj", ".ply", ".stl")
+SOURCE_OBJECT_TYPES = {'CURVE', 'FONT', 'MESH', 'META', 'SURFACE'}
 
 DEFAULT_SEGMENTS = 64
 DEFAULT_CAMERA_ANGLE = 67.38  # POV-Ray's default horizontal field of view
@@ -32,6 +37,11 @@ class Context:
         self.camera = None
         self.world = None
         self.segments = DEFAULT_SEGMENTS
+        self.base_dir = ""  # folder of the scene file running right now
+
+    def resolve(self, path):
+        """A path relative to the scene file that is running."""
+        return os.path.normpath(os.path.join(self.base_dir, os.path.expanduser(str(path))))
 
     def emit(self, value):
         """Add bare-statement shapes (and lists of them) to the scene."""
@@ -237,6 +247,39 @@ def plane(normal, distance, *, material=None, name=None,
     return _finish(s, material, name, scale, rotate, translate)
 
 
+def mesh(path, *, material=None, name=None, scale=None, rotate=None, translate=None):
+    """A model from a file (glTF, OBJ, PLY, STL), path relative to the scene file.
+
+    Without a material the model keeps the materials from the file.
+    """
+    full = _current().resolve(path)
+    if not full.lower().endswith(MESH_FILE_TYPES):
+        raise ValueError(f"mesh files must be {', '.join(MESH_FILE_TYPES)}: {path}")
+    if not os.path.isfile(full):
+        raise ValueError(f"mesh file not found: {path}")
+    sources.load_file(full)  # import now, so a broken file is reported on this line
+    s = Shape("mesh", {"path": full})
+    return _finish(s, material, name or os.path.splitext(os.path.basename(full))[0],
+                   scale, rotate, translate)
+
+
+def blender_object(object_name, *, material=None, name=None,
+                   scale=None, rotate=None, translate=None):
+    """An object modelled in the .blend file, where it was placed, with its modifiers.
+
+    Without a material it keeps its own materials.
+    """
+    obj = bpy.data.objects.get(str(object_name))
+    if obj is None:
+        raise ValueError(f"no object named {object_name!r} in the .blend file")
+    if obj.get(materials.TAG):
+        raise ValueError(f"{object_name!r} is made by RayScript and cannot be used as a source")
+    if obj.type not in SOURCE_OBJECT_TYPES:
+        raise ValueError(f"{object_name!r} is a {obj.type.lower()}, not something with a surface")
+    s = Shape("blender_object", {"object": obj.name})
+    return _finish(s, material, name or obj.name, scale, rotate, translate)
+
+
 # ---------------------------------------------------------------------------
 # CSG
 # ---------------------------------------------------------------------------
@@ -372,8 +415,10 @@ def background(color, *, strength=1.0):
 
 def environment(path, *, strength=1.0, rotation=0.0):
     """Image (HDRI) background, path relative to the scene file. rotation is in degrees."""
-    _current().world = WorldSpec(strength=float(strength), image=str(path),
-                                 rotation=float(rotation))
+    image = _current().resolve(path)
+    if not os.path.isfile(image):
+        raise ValueError(f"environment image not found: {path}")
+    _current().world = WorldSpec(strength=float(strength), image=image, rotation=float(rotation))
 
 
 def settings(*, segments=None):
@@ -411,9 +456,10 @@ def namespace():
     """Names available in a scene file (Python built-ins are there as well)."""
     ns = {
         # Shapes and CSG
-        "box": box, "cone": cone, "cylinder": cylinder, "difference": difference,
-        "intersection": intersection, "merge": merge, "plane": plane,
-        "sphere": sphere, "torus": torus, "union": union,
+        "blender_object": blender_object, "box": box, "cone": cone,
+        "cylinder": cylinder, "difference": difference, "intersection": intersection,
+        "merge": merge, "mesh": mesh, "plane": plane, "sphere": sphere,
+        "torus": torus, "union": union,
         # Camera, lights, background, settings
         "area_light": area_light, "background": background, "camera": camera,
         "environment": environment, "light": light, "settings": settings,

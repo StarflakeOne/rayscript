@@ -26,17 +26,27 @@ In Blender: **Edit › Preferences › Get Extensions**, the menu at the top rig
 
 RayScript's panel is in the 3D Viewport's sidebar (**N**), on the **RayScript** tab.
 
-- **Scene file**: the Python file to build.
+- **Scene file**: the Python file to build. Choosing one builds it.
 - **Build Scene** runs the file and builds the scene. Everything RayScript makes goes into the **RayScript** collection; the shapes that cut others are in **RayScript Cutters** inside it, hidden. Each build replaces the last.
 - The trash button removes everything the last build made.
-- Below the buttons: how many objects were built and how long it took, or the error (file, line and message). A file with an error leaves the scene as it was.
+- **Open Workspace** opens the **RayScript** workspace (made the first time): the scene file in the Text Editor on the left and the rendered camera view on the right.
+- **Build on Save**: rebuild when the scene file, or a file it includes, is saved, from Blender or from any other editor.
+- **Live Preview**: while you type in Blender's Text Editor, rebuild a quick preview each time you pause. Round shapes get half the segments and CSG uses Blender's faster Manifold solver where it can. Saving builds at full quality.
+- Below: how many objects were built and how long it took, or the error (file, line and message). A file with an error leaves the scene as it was.
 
-Set the viewport to **Rendered** to see the scene in Cycles.
+## In the Text Editor
+
+For RayScript's scene files (the scene file and the files it includes):
+
+- **Cmd+S** (Ctrl+S on Windows and Linux) saves the file and builds the scene, instead of saving the .blend file.
+- **Ctrl+Space** completes RayScript's functions and the names used in the file. With several choices, a menu shows them with their arguments.
+- The footer shows the last build, or the error.
+- An error from building or saving selects its line. Errors in the live preview don't move the cursor.
 
 ## How the scene maps to Blender
 
 - **Coordinates**: POV-Ray's (y up, z into the screen) are turned into Blender's (z up), so the picture is the same as in POV-Ray.
-- **Shapes** become meshes. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block.
+- **Shapes** become meshes; models are imported once and reused until their file changes. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block.
 - **CSG** becomes Boolean modifiers (Exact) on the first shape, with the others as cutters; `union` outside other CSG is a group of separate objects.
 - **Materials** become Principled BSDF materials.
 - **Camera, lights and background** become Blender's camera, lights and world.

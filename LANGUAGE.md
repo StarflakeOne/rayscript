@@ -27,12 +27,27 @@ ball.translate((2, 0, 0))         # a moved copy, in the scene
 | `torus(major, minor)` | Around the y axis, centred on the origin |
 | `plane(normal, distance)` | Infinite; the inside is the side away from the normal |
 
+## Models
+
+| | |
+|---|---|
+| `mesh(path)` | A model from a file: glTF (`.glb`, `.gltf`), OBJ, PLY or STL. The path is relative to the scene file |
+| `blender_object(name)` | An object modelled in the .blend file, with its modifiers, where it was placed |
+
+Models work like shapes: they take the keyword arguments below and can be used in CSG. Without a material they keep their own materials. A model that is not closed (has holes in its surface) may cut badly in CSG.
+
+Objects used with `blender_object` are still part of the .blend file and render as well. Hide them by turning off the eye and camera icons of their collection; RayScript still reads them.
+
+## Keyword arguments
+
 Every shape also takes these keyword arguments:
 
 - `material=` a material (see below), or just a colour.
 - `scale=` a number or `(x, y, z)`; `rotate=(x, y, z)`; `translate=(x, y, z)`. They are applied in that order: scale, rotate, translate.
 - `segments=` how smooth round shapes are (sphere, cylinder, cone, torus). Default 64.
 - `name=` the object's name in Blender.
+
+These work on models too, except `segments`.
 
 ## Transformations
 
@@ -110,4 +125,4 @@ camera(location=(0, 2, -6), look_at=(0, 1, 0), angle=67.38, sky=(0, 1, 0))
 
 ## Errors
 
-If a scene file has an error, the scene is left as it was and the panel shows the file, line and message.
+If a scene file has an error, the scene is left as it was. The panel and the Text Editor's footer show the file, line and message, and when you build or save, the Text Editor selects that line.
