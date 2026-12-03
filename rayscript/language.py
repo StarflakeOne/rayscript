@@ -36,7 +36,10 @@ class Context:
         self.lights = []
         self.camera = None
         self.world = None
+        self.fog = None
+        self.render = None
         self.segments = DEFAULT_SEGMENTS
+        self.falloff = "quadratic"
         self.base_dir = ""  # folder of the scene file running right now
 
     def resolve(self, path):
@@ -138,12 +141,14 @@ class Shape:
         self.matrix = Matrix.Identity(4)
         self.material = None
         self.name = None
+        self.flags = frozenset()  # POV-Ray's no_shadow, no_image, no_reflection
 
     def _copy(self):
         s = Shape(self.kind, self.params, self.children)
         s.matrix = self.matrix.copy()
         s.material = self.material
         s.name = self.name
+        s.flags = self.flags
         return s
 
     def translate(self, offset):
@@ -175,10 +180,13 @@ class Shape:
         return f"<RayScript {self.kind}>"
 
 
-def _finish(shape, material, name, scale, rotate, translate):
-    """Apply the keyword arguments every shape takes (scale, rotate, translate)."""
+def _finish(shape, material, name, scale, rotate, translate, flags):
+    """Apply the keyword arguments every shape takes."""
     shape.material = _material(material)
     shape.name = name
+    no_shadow, no_image, no_reflection = flags
+    shape.flags = frozenset(f for f, on in (("no_shadow", no_shadow), ("no_image", no_image),
+                                            ("no_reflection", no_reflection)) if on)
     if scale is not None:
         shape.matrix = _scale_matrix(scale) @ shape.matrix
     if rotate is not None:
@@ -189,33 +197,41 @@ def _finish(shape, material, name, scale, rotate, translate):
 
 
 def sphere(center, radius, *, segments=None, material=None, name=None,
-           scale=None, rotate=None, translate=None):
+           scale=None, rotate=None, translate=None,
+           no_shadow=False, no_image=False, no_reflection=False):
     s = Shape("sphere", {"center": vec3(center, "center"),
                          "radius": _positive(radius, "radius"),
                          "segments": _segments(segments)})
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 def box(corner1, corner2, *, material=None, name=None,
-        scale=None, rotate=None, translate=None):
+        scale=None, rotate=None, translate=None,
+        no_shadow=False, no_image=False, no_reflection=False):
     a, b = vec3(corner1, "corner1"), vec3(corner2, "corner2")
     if any(abs(a[i] - b[i]) < 1e-12 for i in range(3)):
         raise ValueError("box corners must differ on every axis")
     s = Shape("box", {"corner1": a, "corner2": b})
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 def cylinder(base, cap, radius, *, open=False, segments=None, material=None, name=None,
-             scale=None, rotate=None, translate=None):
+             scale=None, rotate=None, translate=None,
+             no_shadow=False, no_image=False, no_reflection=False):
     r = _positive(radius, "radius")
     s = _cone_shape("cylinder", base, r, cap, r, open, segments)
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 def cone(base, base_radius, cap, cap_radius, *, open=False, segments=None, material=None,
-         name=None, scale=None, rotate=None, translate=None):
+         name=None, scale=None, rotate=None, translate=None,
+         no_shadow=False, no_image=False, no_reflection=False):
     s = _cone_shape("cone", base, base_radius, cap, cap_radius, open, segments)
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 def _cone_shape(kind, base, base_radius, cap, cap_radius, open_ends, segments):
@@ -230,24 +246,29 @@ def _cone_shape(kind, base, base_radius, cap, cap_radius, open_ends, segments):
 
 
 def torus(major, minor, *, segments=None, material=None, name=None,
-          scale=None, rotate=None, translate=None):
+          scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
     """Torus around the y axis, centred on the origin (as in POV-Ray)."""
     s = Shape("torus", {"major": _positive(major, "major radius"),
                         "minor": _positive(minor, "minor radius"),
                         "segments": _segments(segments)})
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 def plane(normal, distance, *, material=None, name=None,
-          scale=None, rotate=None, translate=None):
+          scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
     n = vec3(normal, "normal")
     if n.length < 1e-12:
         raise ValueError("plane normal must not be zero")
     s = Shape("plane", {"normal": n, "distance": float(distance)})
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
-def mesh(path, *, material=None, name=None, scale=None, rotate=None, translate=None):
+def mesh(path, *, material=None, name=None, scale=None, rotate=None, translate=None,
+         no_shadow=False, no_image=False, no_reflection=False):
     """A model from a file (glTF, OBJ, PLY, STL), path relative to the scene file.
 
     Without a material the model keeps the materials from the file.
@@ -260,11 +281,13 @@ def mesh(path, *, material=None, name=None, scale=None, rotate=None, translate=N
     sources.load_file(full)  # import now, so a broken file is reported on this line
     s = Shape("mesh", {"path": full})
     return _finish(s, material, name or os.path.splitext(os.path.basename(full))[0],
-                   scale, rotate, translate)
+                   scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 def blender_object(object_name, *, material=None, name=None,
-                   scale=None, rotate=None, translate=None):
+                   scale=None, rotate=None, translate=None,
+                   no_shadow=False, no_image=False, no_reflection=False):
     """An object modelled in the .blend file, where it was placed, with its modifiers.
 
     Without a material it keeps its own materials.
@@ -277,7 +300,8 @@ def blender_object(object_name, *, material=None, name=None,
     if obj.type not in SOURCE_OBJECT_TYPES:
         raise ValueError(f"{object_name!r} is a {obj.type.lower()}, not something with a surface")
     s = Shape("blender_object", {"object": obj.name})
-    return _finish(s, material, name or obj.name, scale, rotate, translate)
+    return _finish(s, material, name or obj.name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
 
 
 # ---------------------------------------------------------------------------
@@ -296,53 +320,87 @@ def _flatten(items):
     return out
 
 
-def _csg(kind, shapes, minimum, material, name, scale, rotate, translate):
+def _csg(kind, shapes, minimum, material, name, scale, rotate, translate, flags):
     children = _flatten(shapes)
     if len(children) < minimum:
         raise ValueError(f"{kind} needs at least {minimum} shape(s)")
     s = Shape(kind, children=children)
-    return _finish(s, material, name, scale, rotate, translate)
+    return _finish(s, material, name, scale, rotate, translate, flags)
 
 
-def union(*shapes, material=None, name=None, scale=None, rotate=None, translate=None):
+def union(*shapes, material=None, name=None, scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
     """Group shapes; inner surfaces are kept, as in POV-Ray."""
-    return _csg("union", shapes, 1, material, name, scale, rotate, translate)
+    return _csg("union", shapes, 1, material, name, scale, rotate, translate,
+                (no_shadow, no_image, no_reflection))
 
 
-def merge(*shapes, material=None, name=None, scale=None, rotate=None, translate=None):
+def merge(*shapes, material=None, name=None, scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
     """Union with the inner surfaces removed (matters for glass)."""
-    return _csg("merge", shapes, 1, material, name, scale, rotate, translate)
+    return _csg("merge", shapes, 1, material, name, scale, rotate, translate,
+                (no_shadow, no_image, no_reflection))
 
 
-def difference(*shapes, material=None, name=None, scale=None, rotate=None, translate=None):
+def difference(*shapes, material=None, name=None, scale=None, rotate=None, translate=None,
+               no_shadow=False, no_image=False, no_reflection=False):
     """The first shape with all following shapes cut away."""
-    return _csg("difference", shapes, 1, material, name, scale, rotate, translate)
+    return _csg("difference", shapes, 1, material, name, scale, rotate, translate,
+                (no_shadow, no_image, no_reflection))
 
 
-def intersection(*shapes, material=None, name=None, scale=None, rotate=None, translate=None):
+def intersection(*shapes, material=None, name=None, scale=None, rotate=None, translate=None,
+                 no_shadow=False, no_image=False, no_reflection=False):
     """Only the space inside all shapes."""
-    return _csg("intersection", shapes, 1, material, name, scale, rotate, translate)
+    return _csg("intersection", shapes, 1, material, name, scale, rotate, translate,
+                (no_shadow, no_image, no_reflection))
 
 
 # ---------------------------------------------------------------------------
 # Camera, lights, background
 # ---------------------------------------------------------------------------
 
+CAMERA_TYPES = ("fisheye", "orthographic", "panoramic", "perspective", "spherical")
+FALLOFFS = ("linear", "none", "quadratic")
+IMAGE_TYPES = {".exr": 'OPEN_EXR', ".jpeg": 'JPEG', ".jpg": 'JPEG', ".png": 'PNG',
+               ".tif": 'TIFF', ".tiff": 'TIFF', ".webp": 'WEBP'}
+
+
 class CameraSpec:
-    def __init__(self, location, look_at, angle, sky):
-        self.location, self.look_at, self.angle, self.sky = location, look_at, angle, sky
+    def __init__(self, location, look_at, sky, kind="perspective", angle=DEFAULT_CAMERA_ANGLE,
+                 width=None, aperture=0.0, focal_point=None):
+        self.location, self.look_at, self.sky = location, look_at, sky
+        self.kind, self.angle, self.width = kind, angle, width
+        self.aperture, self.focal_point = aperture, focal_point
 
 
 class LightSpec:
-    def __init__(self, kind, location, point_at, color, power, size, angle=None, blend=None):
+    def __init__(self, kind, location, point_at, color, power, size, angle=None, blend=None,
+                 falloff=None, shadowless=False):
         self.kind, self.location, self.point_at = kind, location, point_at
         self.color, self.power, self.size = color, power, size
         self.angle, self.blend = angle, blend
+        self.falloff, self.shadowless = falloff, shadowless
 
 
 class WorldSpec:
-    def __init__(self, color=(0.0, 0.0, 0.0), strength=1.0, image=None, rotation=0.0):
-        self.color, self.strength, self.image, self.rotation = color, strength, image, rotation
+    """kind: 'color', 'image', 'gradient' (sky_sphere) or 'sky'."""
+
+    def __init__(self, kind="color", color=(0.0, 0.0, 0.0), strength=1.0, image=None,
+                 rotation=0.0, stops=(), sun=None):
+        self.kind, self.color, self.strength = kind, color, strength
+        self.image, self.rotation, self.stops, self.sun = image, rotation, stops, sun
+
+
+class FogSpec:
+    def __init__(self, distance, color):
+        self.distance, self.color = distance, color
+
+
+class RenderSpec:
+    def __init__(self, width, height, samples, denoise, transparent, output):
+        self.width, self.height, self.samples = width, height, samples
+        self.denoise, self.transparent, self.output = denoise, transparent, output
 
 
 def _light_color(color):
@@ -352,65 +410,93 @@ def _light_color(color):
     return c
 
 
-def camera(location=(0, 0, 0), look_at=(0, 0, 1), *, angle=DEFAULT_CAMERA_ANGLE, sky=(0, 1, 0)):
-    """The scene's camera; the last call wins. angle is the horizontal field of view."""
+def _falloff(value):
+    if value is not None and value not in FALLOFFS:
+        raise ValueError(f"falloff must be one of {', '.join(FALLOFFS)}")
+    return value
+
+
+def _aim(location, target, what):
+    loc, aim = vec3(location, "location"), vec3(target, what)
+    if (loc - aim).length < 1e-12:
+        raise ValueError(f"{what} must differ from location")
+    return loc, aim
+
+
+def camera(location=(0, 0, 0), look_at=(0, 0, 1), *, type="perspective", angle=None,
+           width=None, sky=(0, 1, 0), aperture=0.0, focal_point=None):
+    """The scene's camera; the last call wins.
+
+    type: perspective, orthographic, fisheye, spherical or panoramic.
+    angle: horizontal field of view (perspective, panoramic) or the fisheye's angle.
+    width: how much an orthographic camera sees across.
+    aperture and focal_point give depth of field, as in POV-Ray.
+    """
+    if type not in CAMERA_TYPES:
+        raise ValueError(f"camera type must be one of {', '.join(CAMERA_TYPES)}")
+    if angle is None:
+        angle = {"fisheye": 180.0, "panoramic": 180.0}.get(type, DEFAULT_CAMERA_ANGLE)
     angle = float(angle)
-    if not 0.0 < angle < 180.0:
-        raise ValueError("camera angle must be between 0 and 180 degrees")
-    loc, target = vec3(location, "location"), vec3(look_at, "look_at")
-    if (loc - target).length < 1e-12:
-        raise ValueError("look_at must differ from location")
-    _current().camera = CameraSpec(loc, target, angle, vec3(sky, "sky"))
+    limit = 360.0 if type in ("fisheye", "panoramic") else 180.0
+    if not 0.0 < angle < limit + 1e-9:
+        raise ValueError(f"camera angle must be between 0 and {limit:g} degrees")
+    if type == "orthographic":
+        width = _positive(width if width is not None else 10.0, "width")
+    loc, target = _aim(location, look_at, "look_at")
+    aperture = float(aperture)
+    if aperture < 0:
+        raise ValueError("aperture must be 0 or more")
+    focus = vec3(focal_point, "focal_point") if focal_point is not None else None
+    _current().camera = CameraSpec(loc, target, vec3(sky, "sky"), type, angle, width,
+                                   aperture, focus)
 
 
-def light(location, *, color=(1, 1, 1), power=1000.0, size=0.0):
+def light(location, *, color=(1, 1, 1), power=1000.0, size=0.0, falloff=None,
+          shadowless=False):
     """Point light. power is in watts; size softens the shadows."""
     _current().lights.append(LightSpec(
         "POINT", vec3(location, "location"), None, _light_color(color),
-        float(power), max(float(size), 0.0)))
+        float(power), max(float(size), 0.0), falloff=_falloff(falloff),
+        shadowless=bool(shadowless)))
 
 
 def spotlight(location, point_at, *, color=(1, 1, 1), power=1000.0, angle=45.0,
-              blend=0.15, size=0.0):
+              blend=0.15, size=0.0, falloff=None, shadowless=False):
     """Spotlight. angle is the full cone angle; blend softens its edge (0-1)."""
-    loc, target = vec3(location, "location"), vec3(point_at, "point_at")
-    if (loc - target).length < 1e-12:
-        raise ValueError("point_at must differ from location")
+    loc, target = _aim(location, point_at, "point_at")
     if not 0.0 < float(angle) <= 180.0:
         raise ValueError("spotlight angle must be between 0 and 180 degrees")
     _current().lights.append(LightSpec(
         "SPOT", loc, target, _light_color(color), float(power), max(float(size), 0.0),
-        float(angle), min(max(float(blend), 0.0), 1.0)))
+        float(angle), min(max(float(blend), 0.0), 1.0), _falloff(falloff), bool(shadowless)))
 
 
-def area_light(location, point_at, *, color=(1, 1, 1), power=1000.0, size=1.0):
+def area_light(location, point_at, *, color=(1, 1, 1), power=1000.0, size=1.0,
+               falloff=None, shadowless=False):
     """Rectangular area light facing point_at. size is a number or (width, height)."""
-    loc, target = vec3(location, "location"), vec3(point_at, "point_at")
-    if (loc - target).length < 1e-12:
-        raise ValueError("point_at must differ from location")
+    loc, target = _aim(location, point_at, "point_at")
     if isinstance(size, (int, float)):
         dims = (_positive(size, "size"),) * 2
     else:
         w, h = size
         dims = (_positive(w, "width"), _positive(h, "height"))
     _current().lights.append(LightSpec(
-        "AREA", loc, target, _light_color(color), float(power), dims))
+        "AREA", loc, target, _light_color(color), float(power), dims,
+        falloff=_falloff(falloff), shadowless=bool(shadowless)))
 
 
-def sun(location, point_at=(0, 0, 0), *, color=(1, 1, 1), strength=3.0, angle=0.5):
+def sun(location, point_at=(0, 0, 0), *, color=(1, 1, 1), strength=3.0, angle=0.5,
+        shadowless=False):
     """Parallel light shining from location towards point_at. angle softens shadows."""
-    loc, target = vec3(location, "location"), vec3(point_at, "point_at")
-    if (loc - target).length < 1e-12:
-        raise ValueError("point_at must differ from location")
+    loc, target = _aim(location, point_at, "point_at")
     _current().lights.append(LightSpec(
         "SUN", loc, target, _light_color(color), float(strength), 0.0,
-        max(float(angle), 0.0)))
+        max(float(angle), 0.0), shadowless=bool(shadowless)))
 
 
 def background(color, *, strength=1.0):
     """Flat background colour that also lights the scene. Default is black."""
-    c = _light_color(color)
-    _current().world = WorldSpec(color=c, strength=float(strength))
+    _current().world = WorldSpec("color", color=_light_color(color), strength=float(strength))
 
 
 def environment(path, *, strength=1.0, rotation=0.0):
@@ -418,13 +504,72 @@ def environment(path, *, strength=1.0, rotation=0.0):
     image = _current().resolve(path)
     if not os.path.isfile(image):
         raise ValueError(f"environment image not found: {path}")
-    _current().world = WorldSpec(strength=float(strength), image=image, rotation=float(rotation))
+    _current().world = WorldSpec("image", strength=float(strength), image=image,
+                                 rotation=float(rotation))
 
 
-def settings(*, segments=None):
-    """Global options. segments: mesh resolution of round shapes (default 64)."""
+def sky_sphere(color_map, *, strength=1.0):
+    """Gradient sky as POV-Ray's sky_sphere with gradient y.
+
+    color_map: [(height, colour), ...] with height 0 at the horizon and 1 straight up.
+    Below the horizon the sky is mirrored.
+    """
+    stops = []
+    for item in color_map:
+        try:
+            pos, color = item
+        except (TypeError, ValueError):
+            raise ValueError("color_map entries must be (height, colour)") from None
+        stops.append((min(max(float(pos), 0.0), 1.0), _light_color(color)))
+    if not stops:
+        raise ValueError("color_map needs at least one colour")
+    _current().world = WorldSpec("gradient", strength=float(strength), stops=tuple(sorted(stops)))
+
+
+def sky(sun=(1, 1, 1), *, strength=0.15):
+    """Physically based daylight sky with a sun disc. sun points towards the sun."""
+    d = vec3(sun, "sun")
+    if d.length < 1e-12:
+        raise ValueError("sun direction must not be zero")
+    _current().world = WorldSpec("sky", strength=float(strength), sun=d.normalized())
+
+
+def fog(distance, *, color=(0.8, 0.8, 0.8)):
+    """POV-Ray's fog: things fade towards color with distance (about 63% at distance)."""
+    _current().fog = FogSpec(_positive(distance, "distance"), _light_color(color))
+
+
+def render(width=None, height=None, *, samples=None, denoise=None, transparent=None,
+           output=None):
+    """Render settings. output is the image file, relative to the scene file.
+
+    Settings not given keep their values in Blender.
+    """
+    out = None
+    if output is not None:
+        out = _current().resolve(output)
+        if os.path.splitext(out)[1].lower() not in IMAGE_TYPES:
+            raise ValueError(f"output must end in {', '.join(sorted(IMAGE_TYPES))}")
+    _current().render = RenderSpec(
+        int(_positive(width, "width")) if width is not None else None,
+        int(_positive(height, "height")) if height is not None else None,
+        int(_positive(samples, "samples")) if samples is not None else None,
+        None if denoise is None else bool(denoise),
+        None if transparent is None else bool(transparent),
+        out)
+
+
+def settings(*, segments=None, falloff=None):
+    """Global options.
+
+    segments: mesh resolution of round shapes (default 64).
+    falloff: how all lights fade with distance unless they say otherwise:
+    quadratic (as in reality, default), linear or none (as POV-Ray's default lights).
+    """
     if segments is not None:
         _current().segments = _segments(segments)
+    if falloff is not None:
+        _current().falloff = _falloff(falloff)
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +607,8 @@ def namespace():
         "torus": torus, "union": union,
         # Camera, lights, background, settings
         "area_light": area_light, "background": background, "camera": camera,
-        "environment": environment, "light": light, "settings": settings,
+        "environment": environment, "fog": fog, "light": light, "render": render,
+        "settings": settings, "sky": sky, "sky_sphere": sky_sphere,
         "spotlight": spotlight, "sun": sun,
         # Materials
         "checker": materials.checker, "emissive": materials.emissive,

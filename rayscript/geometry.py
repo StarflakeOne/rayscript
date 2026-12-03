@@ -34,6 +34,10 @@ def to_blender(v):
     return Vector((v[0], v[2], v[1]))
 
 
+# The swap works both ways.
+to_pov = to_blender
+
+
 def matrix_to_blender(m):
     """Convert a POV-space 4x4 transform to Blender space."""
     return SWAP_YZ @ m @ SWAP_YZ

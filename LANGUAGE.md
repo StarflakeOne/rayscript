@@ -97,27 +97,68 @@ Metal names: aluminium, brass, chrome, copper, gold, iron, nickel, platinum, sil
 camera(location=(0, 2, -6), look_at=(0, 1, 0), angle=67.38, sky=(0, 1, 0))
 ```
 
-`angle` is the horizontal field of view in degrees; `sky` is which way is up. The last `camera()` in the file is used.
+The last `camera()` in the file is used.
+
+| Argument | |
+|---|---|
+| `type` | `"perspective"` (default), `"orthographic"`, `"fisheye"`, `"spherical"` (all around, for 360° images) or `"panoramic"` (cylindrical) |
+| `angle` | Horizontal field of view in degrees (perspective, panoramic), or how wide a fisheye sees (default 180) |
+| `width` | How much an orthographic camera sees across (default 10) |
+| `sky` | Which way is up (default `(0, 1, 0)`) |
+| `aperture` | Depth of field, as in POV-Ray: the size of the lens opening. 0 (default) is sharp everywhere; larger blurs more |
+| `focal_point` | The point in focus (default `look_at`) |
+
+**Copy Camera** in the panel gives the camera's current position as a `camera()` line, so you can place the camera in Blender and paste it into the scene file.
 
 ## Lights
 
 | | |
 |---|---|
-| `light(location, color=(1, 1, 1), power=1000, size=0)` | Point light. `size` softens the shadows |
+| `light(location, power=1000, size=0)` | Point light. `size` softens the shadows |
 | `spotlight(location, point_at, power=1000, angle=45, blend=0.15, size=0)` | `angle` is the full cone; `blend` softens its edge (0 to 1) |
 | `area_light(location, point_at, power=1000, size=1)` | Rectangle facing `point_at`; `size` is a number or `(width, height)` |
 | `sun(location, point_at=(0, 0, 0), strength=3, angle=0.5)` | Parallel light from `location` towards `point_at` |
 
-`power` is in watts, as in Blender; light gets weaker with distance. All lights take `color=`.
+`power` is in watts, as in Blender. All lights take `color=` and `shadowless=True` (lights without shadows, as in POV-Ray). Lights other than the sun also take `falloff=`:
+
+- `"quadratic"` (default): light gets weaker with distance, as in reality.
+- `"linear"`: weaker more slowly.
+- `"none"`: as bright everywhere, as POV-Ray's lights are by default.
+
+All three are equally bright 1 unit from the light, so `"none"` needs much less power: try 20 to 100. `settings(falloff="none")` makes it the default for every light.
+
+## Shapes in light and reflections
+
+Every shape and CSG takes these, as in POV-Ray:
+
+- `no_shadow=True` casts no shadow.
+- `no_image=True` is invisible to the camera, but still casts shadows and shows in reflections.
+- `no_reflection=True` doesn't show in reflections.
 
 ## Background
 
-- `background(color, strength=1)` a flat colour, which also lights the scene a little. Without a background it is black, as in POV-Ray.
+The last of these in the file is used. Without any, the background is black, as in POV-Ray.
+
+- `background(color, strength=1)` a flat colour, which also lights the scene a little.
+- `sky_sphere(color_map, strength=1)` a gradient sky, as POV-Ray's `sky_sphere` with `gradient y`. `color_map` is a list of `(height, colour)`, with height 0 at the horizon and 1 straight up: `sky_sphere([(0, (0.9, 0.8, 0.7)), (1, (0.1, 0.2, 0.6))])`.
+- `sky(sun=(1, 1, 1), strength=0.15)` a real daylight sky with the sun in the direction `sun`. It lights the scene by itself.
 - `environment(path, strength=1, rotation=0)` an image (an HDRI) around the scene, with the path relative to the scene file.
+
+`fog(distance, color=(0.8, 0.8, 0.8))` fades things towards the fog colour with distance, as POV-Ray's fog: at `distance`, about two thirds is fog. It works with any background but makes renders slower.
+
+## Rendering
+
+```python
+render(1920, 1080, samples=256, denoise=True, transparent=False, output="renders/scene.png")
+```
+
+All arguments can be left out; what isn't given keeps its value in Blender. `output` is relative to the scene file, and its ending picks the format: `.png`, `.jpg`, `.exr`, `.tif` or `.webp`. Without it, **Render** saves next to the scene file with the same name and `.png`. `transparent=True` leaves the background transparent.
+
+RayScript always renders with Cycles, on the GPU when there is one (Metal on Mac; OptiX, CUDA or HIP on Windows and Linux).
 
 ## Other
 
-- `settings(segments=64)` the default smoothness of round shapes.
+- `settings(segments=64, falloff="quadratic")` the default smoothness of round shapes and the default falloff of lights.
 - `include("other.py")` runs another scene file here (relative to this one), as POV-Ray's `#include`. Its names become available.
 - `r = seed(42)` and `rand(r)` give numbers from 0 to 1, the same on every build, as POV-Ray's `seed` and `rand`.
 - `vec(1, 2, 3)` is a vector you can do maths with; `x`, `y` and `z` are the unit vectors, as in POV-Ray: `translate=2 * y`.

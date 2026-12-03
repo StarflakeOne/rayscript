@@ -9,7 +9,7 @@ import textwrap
 import bpy
 from bpy.props import BoolProperty, PointerProperty, StringProperty
 
-from . import builder, language, live
+from . import builder, language, live, render
 
 WORKSPACE_NAME = "RayScript"
 SETUP_TRIES = 20
@@ -83,6 +83,37 @@ class RAYSCRIPT_OT_clear(bpy.types.Operator):
         settings = context.scene.rayscript
         settings.status = ""
         settings.error = ""
+        return {'FINISHED'}
+
+
+class RAYSCRIPT_OT_render(bpy.types.Operator):
+    bl_idname = "rayscript.render"
+    bl_label = "Render"
+    bl_description = "Render the image and save it as the scene file's output (render() or <scene>.png)"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        if not context.scene.camera:
+            self.report({'ERROR'}, "Build the scene first")
+            return {'CANCELLED'}
+        bpy.ops.render.render('INVOKE_DEFAULT', write_still=True)
+        return {'FINISHED'}
+
+
+class RAYSCRIPT_OT_copy_camera(bpy.types.Operator):
+    bl_idname = "rayscript.copy_camera"
+    bl_label = "Copy Camera"
+    bl_description = "Copy the camera's current position as a camera() line for the scene file"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        cam = context.scene.camera
+        if not cam or cam.type != 'CAMERA':
+            self.report({'ERROR'}, "The scene has no camera")
+            return {'CANCELLED'}
+        line = render.camera_line(cam, cam.get(builder.LOOK_DISTANCE, 10.0))
+        context.window_manager.clipboard = line
+        self.report({'INFO'}, "Copied: " + line)
         return {'FINISHED'}
 
 
@@ -323,6 +354,9 @@ class RAYSCRIPT_PT_main(bpy.types.Panel):
         row.scale_y = 1.4
         row.operator(RAYSCRIPT_OT_build.bl_idname, icon='FILE_REFRESH')
         row.operator(RAYSCRIPT_OT_clear.bl_idname, text="", icon='TRASH')
+        row = layout.row(align=True)
+        row.operator(RAYSCRIPT_OT_render.bl_idname, icon='RENDER_STILL')
+        row.operator(RAYSCRIPT_OT_copy_camera.bl_idname, icon='COPYDOWN')
         layout.operator(RAYSCRIPT_OT_workspace.bl_idname, icon='TEXT')
 
         col = layout.column(align=True)
@@ -349,7 +383,9 @@ classes = (
     RAYSCRIPT_OT_build,
     RAYSCRIPT_OT_clear,
     RAYSCRIPT_OT_complete,
+    RAYSCRIPT_OT_copy_camera,
     RAYSCRIPT_OT_insert_completion,
+    RAYSCRIPT_OT_render,
     RAYSCRIPT_OT_save_text,
     RAYSCRIPT_OT_workspace,
     RAYSCRIPT_PT_main,

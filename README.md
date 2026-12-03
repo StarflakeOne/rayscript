@@ -29,6 +29,8 @@ RayScript's panel is in the 3D Viewport's sidebar (**N**), on the **RayScript** 
 - **Scene file**: the Python file to build. Choosing one builds it.
 - **Build Scene** runs the file and builds the scene. Everything RayScript makes goes into the **RayScript** collection; the shapes that cut others are in **RayScript Cutters** inside it, hidden. Each build replaces the last.
 - The trash button removes everything the last build made.
+- **Render** renders the image and saves it: to `output` from the scene file's `render()`, or next to the scene file with the same name and `.png`.
+- **Copy Camera** copies the camera's current position as a `camera()` line for the scene file. Place the camera with **Lock Camera to View** (sidebar › **View**) and paste the line into the scene, or the next build will move it back.
 - **Open Workspace** opens the **RayScript** workspace (made the first time): the scene file in the Text Editor on the left and the rendered camera view on the right.
 - **Build on Save**: rebuild when the scene file, or a file it includes, is saved, from Blender or from any other editor.
 - **Live Preview**: while you type in Blender's Text Editor, rebuild a quick preview each time you pause. Round shapes get half the segments and CSG uses Blender's faster Manifold solver where it can. Saving builds at full quality.
@@ -49,7 +51,7 @@ For RayScript's scene files (the scene file and the files it includes):
 - **Shapes** become meshes; models are imported once and reused until their file changes. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block.
 - **CSG** becomes Boolean modifiers (Exact) on the first shape, with the others as cutters; `union` outside other CSG is a group of separate objects.
 - **Materials** become Principled BSDF materials.
-- **Camera, lights and background** become Blender's camera, lights and world.
+- **Camera, lights and background** become Blender's camera, lights and world; fog is a volume in the world.
 
 ## Example
 

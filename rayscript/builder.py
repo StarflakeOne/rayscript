@@ -11,12 +11,13 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import geometry, language, materials, sources
+from . import geometry, language, materials, render, sources
 
 TAG = materials.TAG
 COLLECTION_NAME = "RayScript"
 CUTTERS_NAME = "RayScript Cutters"
 WORLD_NAME = "RayScript World"
+LOOK_DISTANCE = "rayscript_look_distance"
 EMIT_NAME = "__rayscript_emit__"
 PREVIEW_MIN_SEGMENTS = 12
 
@@ -237,7 +238,17 @@ class _Realizer:
             bm.free()
         return mesh
 
-    def _mesh_object(self, shape, matrix, mat, coll):
+    @staticmethod
+    def _apply_flags(obj, flags):
+        """POV-Ray's no_shadow, no_image and no_reflection as Cycles ray visibility."""
+        if "no_shadow" in flags:
+            obj.visible_shadow = False
+        if "no_image" in flags:
+            obj.visible_camera = False
+        if "no_reflection" in flags:
+            obj.visible_glossy = False
+
+    def _mesh_object(self, shape, matrix, mat, flags, coll):
         name = shape.name or shape.kind
         if shape.kind == "mesh":
             mesh = sources.load_file(shape.params["path"]).copy()
@@ -255,21 +266,23 @@ class _Realizer:
             mesh.materials.append(self.materials.get(mat or materials.DEFAULT_MATERIAL))
         obj = bpy.data.objects.new(name, mesh)
         obj.matrix_world = geometry.matrix_to_blender(matrix)
+        self._apply_flags(obj, flags)
         return self._link(obj, coll)
 
-    def realize(self, shape, parent_matrix, inherited_mat, need_mesh, coll):
+    def realize(self, shape, parent_matrix, inherited_mat, inherited_flags, need_mesh, coll):
         matrix = parent_matrix @ shape.matrix
         mat = shape.material or inherited_mat
+        flags = shape.flags | inherited_flags
 
         if not shape.children:
-            return self._mesh_object(shape, matrix, mat, coll)
+            return self._mesh_object(shape, matrix, mat, flags, coll)
 
         if shape.kind == "union" and not need_mesh:
             group = bpy.data.objects.new(shape.name or "union", None)
             group.empty_display_size = 0.5
             self._link(group, coll)
             for child in shape.children:
-                obj = self.realize(child, matrix, mat, False, coll)
+                obj = self.realize(child, matrix, mat, flags, False, coll)
                 obj.parent = group
             return group
 
@@ -279,9 +292,9 @@ class _Realizer:
         operation = {"union": 'UNION', "merge": 'UNION',
                      "difference": 'DIFFERENCE', "intersection": 'INTERSECT'}[shape.kind]
         solver = 'MANIFOLD' if self.preview and _is_closed(shape) else 'EXACT'
-        base = self.realize(shape.children[0], matrix, mat, True, coll)
+        base = self.realize(shape.children[0], matrix, mat, flags, True, coll)
         for child in shape.children[1:]:
-            cutter = self.realize(child, matrix, mat, True, self.cutters)
+            cutter = self.realize(child, matrix, mat, frozenset(), True, self.cutters)
             cutter.display_type = 'WIRE'
             mod = base.modifiers.new(f"{shape.kind} {cutter.name}", 'BOOLEAN')
             mod.operation = operation
@@ -300,21 +313,61 @@ class _Realizer:
 
 def _make_camera(ctx, coll, scene):
     spec = ctx.camera or language.CameraSpec(
-        Vector((0, 0, 0)), Vector((0, 0, 1)),
-        language.DEFAULT_CAMERA_ANGLE, Vector((0, 1, 0)))
+        Vector((0, 0, 0)), Vector((0, 0, 1)), Vector((0, 1, 0)))
     data = bpy.data.cameras.new("camera")
     data[TAG] = True
     data.sensor_fit = 'HORIZONTAL'
-    data.angle = math.radians(spec.angle)
     data.clip_start = 0.01
     data.clip_end = geometry.PLANE_EXTENT * 10.0
+    if spec.kind == "orthographic":
+        data.type = 'ORTHO'
+        data.ortho_scale = spec.width
+    elif spec.kind == "perspective":
+        data.type = 'PERSP'
+        data.angle = math.radians(spec.angle)
+    else:
+        data.type = 'PANO'
+        if spec.kind == "fisheye":
+            data.panorama_type = 'FISHEYE_EQUIDISTANT'
+            data.fisheye_fov = math.radians(spec.angle)
+        elif spec.kind == "spherical":
+            data.panorama_type = 'EQUIRECTANGULAR'
+        else:  # panoramic: cylindrical, as POV-Ray's
+            data.panorama_type = 'CENTRAL_CYLINDRICAL'
+            data.longitude_min = -math.radians(spec.angle) / 2.0
+            data.longitude_max = math.radians(spec.angle) / 2.0
+
+    location = geometry.to_blender(spec.location)
+    target = geometry.to_blender(spec.look_at)
+    if spec.aperture > 0.0:
+        # POV-Ray's aperture is the lens opening in scene units; Blender wants an f-stop.
+        data.dof.use_dof = True
+        focus = geometry.to_blender(spec.focal_point) if spec.focal_point else target
+        forward = (target - location).normalized()
+        data.dof.focus_distance = max((focus - location).dot(forward), 0.01)
+        data.dof.aperture_fstop = max((data.lens / 1000.0) / spec.aperture, 0.1)
+
     obj = bpy.data.objects.new("camera", data)
-    obj.matrix_world = geometry.look_at_matrix(
-        geometry.to_blender(spec.location), geometry.to_blender(spec.look_at),
-        geometry.to_blender(spec.sky))
+    obj.matrix_world = geometry.look_at_matrix(location, target, geometry.to_blender(spec.sky))
     obj[TAG] = True
+    obj[LOOK_DISTANCE] = (target - location).length  # for Copy Camera
     coll.objects.link(obj)
     scene.camera = obj
+
+
+def _set_falloff(data, falloff):
+    """Light Falloff node: quadratic is physical; linear and none fade less, as in POV-Ray."""
+    if falloff == "quadratic":
+        return
+    nt = data.node_tree
+    emission = next(n for n in nt.nodes if n.type == 'EMISSION')
+    node = nt.nodes.new("ShaderNodeLightFalloff")
+    node.location = (emission.location.x - 200, emission.location.y)
+    node.inputs["Strength"].default_value = data.energy
+    output = {"linear": "Linear", "none": "Constant"}[falloff]
+    nt.links.new(node.outputs[output], emission.inputs["Strength"])
+    # The node gives the strength at 1 unit; the lamp's own power is then 1 W.
+    data.energy = 1.0
 
 
 def _make_lights(ctx, coll):
@@ -325,6 +378,7 @@ def _make_lights(ctx, coll):
         data[TAG] = True
         data.color = spec.color
         data.energy = spec.power
+        data.use_shadow = not spec.shadowless
         if spec.kind in ('POINT', 'SPOT'):
             data.shadow_soft_size = spec.size
         if spec.kind == 'SPOT':
@@ -335,6 +389,8 @@ def _make_lights(ctx, coll):
             data.size, data.size_y = spec.size
         elif spec.kind == 'SUN':
             data.angle = math.radians(spec.angle)
+        if spec.kind != 'SUN':
+            _set_falloff(data, spec.falloff or ctx.falloff)
         obj = bpy.data.objects.new(name, data)
         loc = geometry.to_blender(spec.location)
         if spec.point_at is not None:
@@ -346,6 +402,71 @@ def _make_lights(ctx, coll):
         coll.objects.link(obj)
 
 
+def _world_image(nt, spec, bg):
+    try:
+        image = bpy.data.images.load(spec.image, check_existing=True)
+    except RuntimeError:
+        raise SceneError(f"cannot load environment image {spec.image}") from None
+    coords = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    coords.location, mapping.location, env.location = (-700, 300), (-500, 300), (-300, 300)
+    env.image = image
+    mapping.inputs["Rotation"].default_value[2] = math.radians(spec.rotation)
+    nt.links.new(coords.outputs["Generated"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
+    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+
+
+def _world_gradient(nt, spec, bg):
+    """sky_sphere: colour by how high the view direction points (mirrored below)."""
+    coords = nt.nodes.new("ShaderNodeTexCoord")
+    split = nt.nodes.new("ShaderNodeSeparateXYZ")
+    height = nt.nodes.new("ShaderNodeMath")
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    coords.location, split.location = (-900, 300), (-700, 300)
+    height.location, ramp.location = (-500, 300), (-300, 300)
+    height.operation = 'ABSOLUTE'
+    nt.links.new(coords.outputs["Generated"], split.inputs["Vector"])
+    nt.links.new(split.outputs["Z"], height.inputs[0])
+    nt.links.new(height.outputs["Value"], ramp.inputs["Fac"])
+    elements = ramp.color_ramp.elements
+    while len(elements) > 1:
+        elements.remove(elements[-1])
+    elements[0].position, color = spec.stops[0]
+    elements[0].color = (*color, 1.0)
+    for pos, color in spec.stops[1:]:
+        elements.new(pos).color = (*color, 1.0)
+    nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
+
+
+def _world_sky(nt, spec, bg):
+    sky = nt.nodes.new("ShaderNodeTexSky")
+    sky.location = (-300, 300)
+    sky.sky_type = 'MULTIPLE_SCATTERING'
+    d = geometry.to_blender(spec.sun)
+    sky.sun_elevation = math.asin(max(min(d.z, 1.0), -1.0))
+    sky.sun_rotation = math.atan2(d.x, d.y)
+    nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
+
+
+def _world_fog(nt, fog):
+    """POV-Ray's fog as a world volume: absorb with distance and add the fog colour."""
+    output = next(n for n in nt.nodes if n.type == 'OUTPUT_WORLD')
+    density = 1.0 / fog.distance
+    absorb = nt.nodes.new("ShaderNodeVolumeAbsorption")
+    glow = nt.nodes.new("ShaderNodeEmission")
+    add = nt.nodes.new("ShaderNodeAddShader")
+    absorb.location, glow.location, add.location = (-300, -200), (-300, -350), (-100, -250)
+    absorb.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    absorb.inputs["Density"].default_value = density
+    glow.inputs["Color"].default_value = (*fog.color, 1.0)
+    glow.inputs["Strength"].default_value = density
+    nt.links.new(absorb.outputs[0], add.inputs[0])
+    nt.links.new(glow.outputs[0], add.inputs[1])
+    nt.links.new(add.outputs[0], output.inputs["Volume"])
+
+
 def _make_world(ctx, scene):
     spec = ctx.world or language.WorldSpec()
     world = bpy.data.worlds.new(WORLD_NAME)
@@ -353,23 +474,40 @@ def _make_world(ctx, scene):
     nt = world.node_tree
     bg = next(n for n in nt.nodes if n.type == 'BACKGROUND')
     bg.inputs["Strength"].default_value = spec.strength
-    if spec.image:
-        try:
-            image = bpy.data.images.load(spec.image, check_existing=True)
-        except RuntimeError:
-            raise SceneError(f"cannot load environment image {spec.image}") from None
-        coords = nt.nodes.new("ShaderNodeTexCoord")
-        mapping = nt.nodes.new("ShaderNodeMapping")
-        env = nt.nodes.new("ShaderNodeTexEnvironment")
-        coords.location, mapping.location, env.location = (-700, 300), (-500, 300), (-300, 300)
-        env.image = image
-        mapping.inputs["Rotation"].default_value[2] = math.radians(spec.rotation)
-        nt.links.new(coords.outputs["Generated"], mapping.inputs["Vector"])
-        nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
-        nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+    if spec.kind == "image":
+        _world_image(nt, spec, bg)
+    elif spec.kind == "gradient":
+        _world_gradient(nt, spec, bg)
+    elif spec.kind == "sky":
+        _world_sky(nt, spec, bg)
     else:
         bg.inputs["Color"].default_value = (*spec.color, 1.0)
+    if ctx.fog:
+        _world_fog(nt, ctx.fog)
     scene.world = world
+
+
+def _apply_render(ctx, scene, scene_file):
+    """Cycles on the GPU, with the scene file's render() settings."""
+    render.use_gpu(scene)
+    spec = ctx.render
+    r = scene.render
+    if spec:
+        if spec.width:
+            r.resolution_x = spec.width
+        if spec.height:
+            r.resolution_y = spec.height
+        if spec.width or spec.height:
+            r.resolution_percentage = 100
+        if spec.samples:
+            scene.cycles.samples = spec.samples
+        if spec.denoise is not None:
+            scene.cycles.use_denoising = spec.denoise
+        if spec.transparent is not None:
+            r.film_transparent = spec.transparent
+    output = spec.output if spec and spec.output else os.path.splitext(scene_file)[0] + ".png"
+    r.filepath = output
+    r.image_settings.file_format = language.IMAGE_TYPES[os.path.splitext(output)[1].lower()]
 
 
 # ---------------------------------------------------------------------------
@@ -395,10 +533,11 @@ def build(path, scene, texts=None, preview=False):
     try:
         realizer = _Realizer(ctx, coll, cutters, preview)
         for shape in ctx.shapes:
-            realizer.realize(shape, Matrix.Identity(4), None, False, coll)
+            realizer.realize(shape, Matrix.Identity(4), None, frozenset(), False, coll)
         _make_camera(ctx, coll, scene)
         _make_lights(ctx, coll)
         _make_world(ctx, scene)
+        _apply_render(ctx, scene, os.path.abspath(path))
     except SceneError:
         raise
     except Exception as exc:

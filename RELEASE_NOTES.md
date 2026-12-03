@@ -1,5 +1,32 @@
 # Release Notes
 
+## 0.3.0
+
+Rendering from the scene file, all of POV-Ray's camera types, depth of field, skies, fog and POV-Ray-style lights.
+
+### Rendering
+- **render()** in the scene file: size, samples, denoising, transparent background and the output file.
+- **Render** in the panel renders and saves the image: to the scene's output, or next to the scene file.
+- Cycles on the GPU without setting anything up: RayScript switches on the first GPU it finds if none is.
+
+### Camera
+- **Types**: perspective, orthographic, fisheye, spherical (360°) and panoramic.
+- **Depth of field** with aperture and focal_point, as in POV-Ray.
+- **Copy Camera** copies the camera's current position as a camera() line to paste into the scene file.
+
+### Lights
+- **falloff**: quadratic (as in reality), linear or none (as POV-Ray's lights), per light or for all lights with settings().
+- **shadowless** lights.
+- POV-Ray's **no_shadow**, **no_image** and **no_reflection** on every shape and CSG.
+
+### Background
+- **sky_sphere()**: gradient skies, as POV-Ray's sky_sphere.
+- **sky()**: a real daylight sky with the sun where you want it.
+- **fog()**: things fade into the fog with distance, as in POV-Ray.
+
+### Next
+- POV-Ray's textures: patterns, color_map, normal, finish, interior and media, and the colours and textures of colors.inc and textures.inc (0.4.0).
+
 ## 0.2.0
 
 Write and see the scene side by side: building on save, a live preview while typing, a RayScript workspace and models from files and from the .blend file.
@@ -20,9 +47,6 @@ Write and see the scene side by side: building on save, a live preview while typ
 - **blender_object()**: objects modelled in the .blend file, with their modifiers.
 - Both work like shapes: transformations, materials and CSG.
 - Paths in include, environment and mesh are relative to the file they are written in.
-
-### Next
-- Rendering with Cycles on the GPU, depth of field, an orthographic camera and POV-Ray-style lights without falloff (0.3.0).
 
 ## 0.1.0
 
