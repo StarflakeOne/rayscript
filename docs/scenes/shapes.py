@@ -1,0 +1,11 @@
+camera(location=(0, 3.2, -9), look_at=(0, 0.9, 0), angle=55)
+area_light((-4, 8, -6), (0, 1, 0), power=2500, size=4)
+background((0.2, 0.22, 0.26))
+plane((0, 1, 0), 0, material=matte((0.75, 0.75, 0.75)))
+
+look = plastic("#e0a030")
+sphere((-4, 1, 0), 1, material=look)
+box((-2.9, 0, -0.9), (-1.1, 1.8, 0.9), material=look)
+cylinder((0, 0, 0), (0, 2, 0), 0.8, material=look)
+cone((2, 0, 0), 0.9, (2, 2, 0), 0, material=look)
+torus(0.75, 0.3, material=look, translate=(4, 0.3, 0))

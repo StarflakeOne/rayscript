@@ -330,6 +330,9 @@ def _make_camera(ctx, coll, scene):
         if spec.kind == "fisheye":
             data.panorama_type = 'FISHEYE_EQUIDISTANT'
             data.fisheye_fov = math.radians(spec.angle)
+            # Match the sensor to the image so the fisheye circle stays round.
+            r = scene.render
+            data.sensor_height = data.sensor_width * r.resolution_y / r.resolution_x
         elif spec.kind == "spherical":
             data.panorama_type = 'EQUIRECTANGULAR'
         else:  # panoramic: cylindrical, as POV-Ray's
@@ -534,10 +537,10 @@ def build(path, scene, texts=None, preview=False):
         realizer = _Realizer(ctx, coll, cutters, preview)
         for shape in ctx.shapes:
             realizer.realize(shape, Matrix.Identity(4), None, frozenset(), False, coll)
+        _apply_render(ctx, scene, os.path.abspath(path))
         _make_camera(ctx, coll, scene)
         _make_lights(ctx, coll)
         _make_world(ctx, scene)
-        _apply_render(ctx, scene, os.path.abspath(path))
     except SceneError:
         raise
     except Exception as exc:

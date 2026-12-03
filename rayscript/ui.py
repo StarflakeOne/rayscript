@@ -12,6 +12,7 @@ from bpy.props import BoolProperty, PointerProperty, StringProperty
 from . import builder, language, live, render
 
 WORKSPACE_NAME = "RayScript"
+MANUAL_URL = "https://github.com/StarflakeOne/rayscript/blob/main/MANUAL.md"
 SETUP_TRIES = 20
 
 
@@ -114,6 +115,16 @@ class RAYSCRIPT_OT_copy_camera(bpy.types.Operator):
         line = render.camera_line(cam, cam.get(builder.LOOK_DISTANCE, 10.0))
         context.window_manager.clipboard = line
         self.report({'INFO'}, "Copied: " + line)
+        return {'FINISHED'}
+
+
+class RAYSCRIPT_OT_manual(bpy.types.Operator):
+    bl_idname = "rayscript.manual"
+    bl_label = "Manual"
+    bl_description = "Open the RayScript manual in the web browser"
+
+    def execute(self, _context):
+        bpy.ops.wm.url_open(url=MANUAL_URL)
         return {'FINISHED'}
 
 
@@ -357,7 +368,9 @@ class RAYSCRIPT_PT_main(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator(RAYSCRIPT_OT_render.bl_idname, icon='RENDER_STILL')
         row.operator(RAYSCRIPT_OT_copy_camera.bl_idname, icon='COPYDOWN')
-        layout.operator(RAYSCRIPT_OT_workspace.bl_idname, icon='TEXT')
+        row = layout.row(align=True)
+        row.operator(RAYSCRIPT_OT_workspace.bl_idname, icon='TEXT')
+        row.operator(RAYSCRIPT_OT_manual.bl_idname, icon='HELP')
 
         col = layout.column(align=True)
         col.prop(settings, "build_on_save")
@@ -385,6 +398,7 @@ classes = (
     RAYSCRIPT_OT_complete,
     RAYSCRIPT_OT_copy_camera,
     RAYSCRIPT_OT_insert_completion,
+    RAYSCRIPT_OT_manual,
     RAYSCRIPT_OT_render,
     RAYSCRIPT_OT_save_text,
     RAYSCRIPT_OT_workspace,

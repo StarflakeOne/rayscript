@@ -1,5 +1,14 @@
 # Release Notes
 
+## 0.3.1
+
+The manual, and more example scenes.
+
+- **MANUAL.md**: getting started, the workflow, Blender in five minutes, a tutorial in six steps, a tour of the language with pictures, the examples, a guide for POV-Ray users, writing scenes with AI and troubleshooting.
+- **Manual** button in the panel.
+- **New examples**: abstract.py, die.py, daylight.py, depth_of_field.py and panorama.py.
+- **Fix**: the fisheye camera's circle is now round whatever the image size.
+
 ## 0.3.0
 
 Rendering from the scene file, all of POV-Ray's camera types, depth of field, skies, fog and POV-Ray-style lights.

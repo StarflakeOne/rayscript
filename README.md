@@ -16,6 +16,7 @@ difference(
 
 - **Needs:** Blender 5.2 LTS or later.
 - **Platforms:** macOS, Windows and Linux.
+- **The manual:** [MANUAL.md](MANUAL.md): getting started, the workflow, a tutorial, examples and a guide for POV-Ray users.
 - **The language:** see [LANGUAGE.md](LANGUAGE.md). Give it to an AI along with your request.
 
 ## Installing
@@ -31,6 +32,7 @@ RayScript's panel is in the 3D Viewport's sidebar (**N**), on the **RayScript** 
 - The trash button removes everything the last build made.
 - **Render** renders the image and saves it: to `output` from the scene file's `render()`, or next to the scene file with the same name and `.png`.
 - **Copy Camera** copies the camera's current position as a `camera()` line for the scene file. Place the camera with **Lock Camera to View** (sidebar › **View**) and paste the line into the scene, or the next build will move it back.
+- **Manual** opens the manual in the web browser.
 - **Open Workspace** opens the **RayScript** workspace (made the first time): the scene file in the Text Editor on the left and the rendered camera view on the right.
 - **Build on Save**: rebuild when the scene file, or a file it includes, is saved, from Blender or from any other editor.
 - **Live Preview**: while you type in Blender's Text Editor, rebuild a quick preview each time you pause. Round shapes get half the segments and CSG uses Blender's faster Manifold solver where it can. Saving builds at full quality.
@@ -53,6 +55,6 @@ For RayScript's scene files (the scene file and the files it includes):
 - **Materials** become Principled BSDF materials.
 - **Camera, lights and background** become Blender's camera, lights and world; fog is a volume in the world.
 
-## Example
+## Examples
 
-`examples/showcase.py` shows shapes, CSG, materials, a loop and randomness.
+The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py` and `panorama.py`.
