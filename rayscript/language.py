@@ -15,7 +15,7 @@ import random
 import bpy
 from mathutils import Matrix, Vector
 
-from . import materials, sources
+from . import colors_inc, materials, patterns, sources, textures_inc
 
 MESH_FILE_TYPES = (".glb", ".gltf", ".obj", ".ply", ".stl")
 SOURCE_OBJECT_TYPES = {'CURVE', 'FONT', 'MESH', 'META', 'SURFACE'}
@@ -63,6 +63,11 @@ def _current():
     if _ctx is None:
         raise RuntimeError("RayScript functions can only be used in a scene file")
     return _ctx
+
+
+def resolve_path(path):
+    """A path relative to the scene file that is running."""
+    return _current().resolve(path)
 
 
 def begin(ctx):
@@ -404,10 +409,9 @@ class RenderSpec:
 
 
 def _light_color(color):
-    c = materials.parse_color(color)
-    if isinstance(c, materials.Checker):
-        raise ValueError("light colour must be a colour, not a pattern")
-    return c
+    if isinstance(color, patterns.Pattern):
+        raise ValueError("this colour must be a colour, not a pattern")
+    return patterns.parse_color(color)
 
 
 def _falloff(value):
@@ -611,14 +615,17 @@ def namespace():
         "settings": settings, "sky": sky, "sky_sphere": sky_sphere,
         "spotlight": spotlight, "sun": sun,
         # Materials
-        "checker": materials.checker, "emissive": materials.emissive,
-        "glass": materials.glass, "material": materials.material,
-        "matte": materials.matte, "metal": materials.metal,
-        "plastic": materials.plastic,
+        "emissive": materials.emissive, "finish": materials.finish,
+        "glass": materials.glass, "interior": materials.interior,
+        "material": materials.material, "matte": materials.matte, "media": materials.media,
+        "metal": materials.metal, "plastic": materials.plastic, "texture": materials.texture,
         # Randomness and vectors (x, y, z as in POV-Ray)
         "rand": rand, "seed": seed, "vec": vec,
         "x": Vector((1, 0, 0)), "y": Vector((0, 1, 0)), "z": Vector((0, 0, 1)),
     }
+    ns.update(patterns.PATTERNS)          # agate, bozo, ..., wood
+    ns.update(colors_inc.COLORS)          # Red, White, Gray50, ... as in colors.inc
+    ns.update(textures_inc.TEXTURES)      # Gold_Metal, Glass3, Jade, ... as in textures.inc
     for fn in ("acos", "asin", "atan", "atan2", "ceil", "cos", "degrees", "exp", "floor",
                "hypot", "log", "pi", "radians", "sin", "sqrt", "tan", "tau"):
         ns[fn] = getattr(math, fn)

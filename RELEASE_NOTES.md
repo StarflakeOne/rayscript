@@ -1,5 +1,29 @@
 # Release Notes
 
+## 0.4.0
+
+POV-Ray's textures: pigments with patterns, normals, finish, interior and media, plus POV-Ray's colour and texture names.
+
+### Textures
+- **texture()** with POV-Ray's pigment, normal, finish and interior, and filter and transmit for transparency.
+- **18 patterns**: agate, bozo/spotted, brick, bumps, checker, crackle, dents, gradient, granite, image_map, leopard, marble, onion, radial, ripples, waves, wood and wrinkles, each with color_map, turbulence and its own scale, rotate and translate.
+- **Normals**: any pattern as bumps, with amount.
+- **finish()**: ambient, diffuse, phong, specular, roughness, reflection, metallic, coat, irid (soap-bubble colours), subsurface and sheen.
+- **interior()**: ior, and fade_distance and fade_color for glass that is tinted where it is thick.
+- **media()**: absorption, scattering and emission inside shapes, with a pattern as density: smoke, fog and fire.
+
+### Names from POV-Ray
+- **All of colors.inc's colours** by name: Red, White, Gray50, MidnightBlue and the rest, with the same values.
+- **30 ready-made textures** with the names of textures.inc: Gold_Metal, Chrome_Metal, Glass3, Ruby_Glass, Water, Jade, White_Marble, Cherry_Wood, Sapphire_Agate and more.
+
+### Other
+- Lights are invisible to the camera, also through glass, as in POV-Ray.
+- glass() takes fade_distance and fade_color, and every preset takes normal=.
+- **New examples**: still_life.py, lantern.py and textures_gallery.py.
+
+### Next
+- The .pov converter, and POV-Ray's lathe, sor, prism, text, sphere_sweep and more shapes (0.5.0).
+
 ## 0.3.1
 
 The manual, and more example scenes.
@@ -32,9 +56,6 @@ Rendering from the scene file, all of POV-Ray's camera types, depth of field, sk
 - **sky_sphere()**: gradient skies, as POV-Ray's sky_sphere.
 - **sky()**: a real daylight sky with the sun where you want it.
 - **fog()**: things fade into the fog with distance, as in POV-Ray.
-
-### Next
-- POV-Ray's textures: patterns, color_map, normal, finish, interior and media, and the colours and textures of colors.inc and textures.inc (0.4.0).
 
 ## 0.2.0
 

@@ -11,7 +11,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import geometry, language, materials, render, sources
+from . import geometry, language, materials, render, shading, sources
 
 TAG = materials.TAG
 COLLECTION_NAME = "RayScript"
@@ -201,7 +201,7 @@ class _Realizer:
     def __init__(self, ctx, coll, cutters, preview):
         self.ctx, self.coll, self.cutters = ctx, coll, cutters
         self.preview = preview
-        self.materials = materials.MaterialCache()
+        self.materials = shading.MaterialCache()
         self.count = 0
 
     def _link(self, obj, coll):
@@ -395,6 +395,9 @@ def _make_lights(ctx, coll):
         if spec.kind != 'SUN':
             _set_falloff(data, spec.falloff or ctx.falloff)
         obj = bpy.data.objects.new(name, data)
+        # Lights are invisible to the camera, also through glass, as in POV-Ray.
+        obj.visible_camera = False
+        obj.visible_transmission = False
         loc = geometry.to_blender(spec.location)
         if spec.point_at is not None:
             obj.matrix_world = geometry.look_at_matrix(

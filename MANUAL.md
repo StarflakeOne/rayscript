@@ -192,9 +192,32 @@ for x in range(5):
 
 ### Materials
 
-`matte`, `plastic`, `metal`, `glass`, `emissive` and the general `material`, with colours as `(r, g, b)` or hex strings and the `checker` pattern.
+The quick presets: `matte`, `plastic`, `metal`, `glass`, `emissive` and the general `material`, with colours as `(r, g, b)`, hex strings or POV-Ray's colour names (`Red`, `MidnightBlue`, `Wheat`...).
 
 ![Materials](docs/images/materials.png)
+
+### Textures, as in POV-Ray
+
+`texture(pigment, normal=..., finish=..., interior=...)` has POV-Ray's four parts. A pigment can be a colour or a pattern with a `color_map`:
+
+```python
+texture(marble([(0, White), (0.8, White), (1, Gray30)], turbulence=0.8),
+        finish=finish(phong=1, reflection=0.1))
+```
+
+![Patterns](docs/images/patterns.png)
+
+The same patterns make bumps when used as `normal=`; `amount` sets how strong:
+
+![Normals](docs/images/normals.png)
+
+`finish()` sets how the surface takes light; `filter`, `transmit` and `interior()` make it transparent; `media()` fills a shape with smoke, fire or fog:
+
+![Finishes, interiors and media](docs/images/finishes.png)
+
+And ready-made textures by the names of POV-Ray's `textures.inc`:
+
+![Ready-made textures](docs/images/textures.png)
 
 ### Cameras
 
@@ -224,6 +247,9 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | ![Daylight](docs/images/example_daylight.png) | **daylight.py**: arches in the afternoon sun, lit only by `sky()` |
 | ![Depth of field](docs/images/example_depth_of_field.png) | **depth_of_field.py**: pawns made with a function, only one in focus |
 | ![Panorama](docs/images/example_panorama.png) | **panorama.py**: a 360° image with a spherical camera, glowing lights and fog |
+| ![Still life](docs/images/example_still_life.png) | **still_life.py**: marble, jade, hammered copper, tinted glass and wood |
+| ![Lantern](docs/images/example_lantern.png) | **lantern.py**: a flame made of media in a glass lantern, on a foggy night |
+| ![Textures gallery](docs/images/example_textures_gallery.png) | **textures_gallery.py**: every ready-made texture |
 
 ## 7. For POV-Ray users
 
@@ -240,8 +266,15 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | `#while (I < 10) ... #end` | `for i in range(10):` |
 | `#include "parts.inc"` | `include("parts.py")` |
 | `#declare R = seed(42); rand(R)` | `r = seed(42)` then `rand(r)` |
-| `texture { pigment { color rgb <1,0,0> } }` | `material=matte((1, 0, 0))` |
-| `pigment { checker color White color Black }` | `checker((1, 1, 1), (0, 0, 0))` |
+| `texture { pigment { color rgb <1,0,0> } }` | `material=texture((1, 0, 0))` |
+| `pigment { checker color White color Black }` | `checker(White, Black)` |
+| `pigment { marble turbulence 0.8 color_map { [0 White] [1 Gray30] } scale 0.5 }` | `marble([(0, White), (1, Gray30)], turbulence=0.8, scale=0.5)` |
+| `normal { bumps 0.4 scale 0.1 }` | `normal=bumps(0.4, scale=0.1)` |
+| `finish { phong 1 reflection 0.2 }` | `finish=finish(phong=1, reflection=0.2)` |
+| `pigment { color rgbf <1,1,1,0.9> }` | `texture(White, filter=0.9)` |
+| `interior { ior 1.5 fade_distance 1 fade_color Green }` | `interior=interior(ior=1.5, fade_distance=1, fade_color=Green)` |
+| `media { emission <1,0.5,0> density { bozo } }` | `media(emission=(1, 0.5, 0), density=bozo())` |
+| `#include "colors.inc"`, `"textures.inc"` | Nothing to include: `Red`, `Gold_Metal`, `Jade` and the rest are always there |
 | `light_source { <4,6,-5> color White }` | `light((4, 6, -5), power=…)`, or `falloff="none"` for POV-Ray-like brightness |
 | `camera { location <0,2,-5> look_at <0,1,0> angle 50 }` | `camera(location=(0, 2, -5), look_at=(0, 1, 0), angle=50)` |
 | `camera { fisheye angle 180 ... }` | `camera(..., type="fisheye", angle=180)` |
@@ -256,6 +289,8 @@ Differences to keep in mind:
 - **Round shapes are meshes**, smooth but not mathematically exact. `segments=` (or `settings(segments=...)`) sets how fine they are.
 - **There is no `radiosity` or `photons`**: Cycles lights everything with global illumination on its own.
 - **The default material is light gray**, not POV-Ray's black.
+- **The ready-made textures** have POV-Ray's names and look like them, but they are RayScript's own versions for Cycles.
+- **Lights are invisible**, as in POV-Ray: you see what they light, not the lamp itself. For a visible lamp, put an `emissive` shape where the light is.
 
 ## 8. Writing scenes with AI
 

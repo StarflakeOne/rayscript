@@ -76,20 +76,125 @@ They take the same keyword arguments as shapes. A material given to a CSG goes t
 
 ## Materials
 
+Every shape takes `material=`. There are quick presets, POV-Ray's full `texture()`, and ready-made textures by POV-Ray's names. Without a material a shape is light gray.
+
+### Quick presets
+
 | | |
 |---|---|
 | `matte(color)` | Rough, no shine |
 | `plastic(color, roughness=0.25)` | Shiny coat |
 | `metal(kind, roughness=0.15)` | `kind` is a name or a colour |
-| `glass(color=(1, 1, 1), ior=1.5, roughness=0)` | Clear or tinted |
+| `glass(color=(1, 1, 1), ior=1.5, roughness=0, fade_distance=0, fade_color=(0, 0, 0))` | Clear or tinted; `fade_*` tints it more where it is thick |
 | `emissive(color, strength=5)` | Glows and lights the scene |
-| `material(color, roughness=0.5, metallic=0, transmission=0, ior=1.45, coat=0, emission=None, emission_strength=1, alpha=1)` | Everything else |
+| `material(color, roughness=0.5, metallic=0, transmission=0, ior=1.45, coat=0, emission=None, emission_strength=1, alpha=1)` | Everything else, in Blender's terms |
 
-Metal names: aluminium, brass, chrome, copper, gold, iron, nickel, platinum, silver, titanium.
+Metal names: aluminium, brass, chrome, copper, gold, iron, nickel, platinum, silver, titanium. All presets also take `normal=`.
 
-**Colours** are `(r, g, b)` from 0 to 1 (linear, as in POV-Ray), a single number for gray, or a hex string such as `"#3a7bd5"` (sRGB, as in web colours).
+### Colours
 
-**Patterns**: `checker(color1, color2, size=1)` can be used wherever a colour goes, as in `matte(checker((1, 1, 1), (0, 0, 0)))`. Without a material a shape is light gray.
+`(r, g, b)` from 0 to 1 (linear, as in POV-Ray), a single number for gray, or a hex string such as `"#3a7bd5"` (sRGB, as in web colours).
+
+All of POV-Ray's `colors.inc` colours are there by name, with the same values: `Red`, `White`, `Gray50`, `MidnightBlue`, `Firebrick`, `Wheat`, `SkyBlue` and so on.
+
+### texture()
+
+POV-Ray's texture, with its four parts:
+
+```python
+texture(
+    pigment=marble([(0, White), (0.8, White), (1, Gray30)], turbulence=0.8),
+    normal=bumps(0.3, scale=0.1),
+    finish=finish(phong=1, reflection=0.1),
+    interior=interior(ior=1.5),
+)
+```
+
+| Argument | |
+|---|---|
+| `pigment` | A colour or a pattern |
+| `normal` | A pattern used as bumps; its `amount` is how strong |
+| `finish` | `finish(...)`, below |
+| `interior` | `interior(...)`, below |
+| `filter` | 0 to 1: transparent and tinted by the pigment, as glass (POV-Ray's `filter`) |
+| `transmit` | 0 to 1: transparent without tint (POV-Ray's `transmit`) |
+
+### Patterns
+
+A pattern gives a value from 0 to 1 at each point. As a pigment, its `color_map` turns that into colour; as a normal, it gives bumps.
+
+| Pattern | |
+|---|---|
+| `agate()` | Swirling bands |
+| `bozo()`, `spotted()` | Smooth random blobs |
+| `brick(color1, color2, brick_size=(0.75, 0.25), mortar=0.02)` | Bricks (`color2`) in mortar (`color1`), in the x-y plane |
+| `bumps(amount)` | Random bumps |
+| `checker(color1, color2, size=1)` | Alternating cubes |
+| `crackle()` | Cells with cracks between them |
+| `dents(amount)` | Dents, as hammered metal |
+| `gradient(axis)` | Bands along `axis`, repeating every unit |
+| `granite()` | Fine, sharp noise |
+| `image_map(path, map_type="planar")` | An image: `"planar"` (x-y plane, 0 to 1, repeating), `"spherical"` or `"cylindrical"` (around the y axis) |
+| `leopard()` | Regular spots |
+| `marble()` | Bands along x; with turbulence, veins |
+| `onion()` | Shells around the origin |
+| `radial(frequency=1)` | Slices around the y axis |
+| `ripples(amount, frequency=1, phase=0)` | Rings, as on water |
+| `waves(amount, frequency=1, phase=0)` | Softer rings |
+| `wood()` | Rings around the z axis |
+| `wrinkles(amount)` | Fine creases |
+
+Every pattern also takes:
+
+- `color_map=[(position, colour), ...]`, positions from 0 to 1. The default goes from black to white.
+- `turbulence=` stirs the pattern up, with `octaves=6`, `omega=0.5` and `lambda_=2` as in POV-Ray (`lambda` is a Python word, hence the `_`).
+- `scale=`, `rotate=` and `translate=` move the pattern on the shape.
+- `amount=` how strong it is as a normal.
+
+Patterns are measured from the origin in the shape's own coordinates, as in POV-Ray, and move with the shape when it is moved.
+
+### finish()
+
+| Argument | |
+|---|---|
+| `ambient` | Glows in its own colour |
+| `diffuse` | How much of the colour is reflected (1 = all) |
+| `phong`, `phong_size` | Highlights, as in POV-Ray |
+| `roughness`, `specular` | Highlights in Blender's terms: roughness 0 (sharp) to 1 (dull), specular strength |
+| `reflection`, `reflection_roughness` | A mirror on top, as POV-Ray's reflection |
+| `metallic` | 1: the colour tints reflections, as metal |
+| `coat` | Clear lacquer |
+| `irid` | Soap-bubble colours: the thickness of the film, 0 to 1 |
+| `subsurface`, `subsurface_radius` | Light goes in and scatters, as in wax, marble and skin |
+| `sheen` | A soft rim, as velvet |
+
+### interior() and media()
+
+`interior(ior=1.45, fade_distance=0, fade_color=(0, 0, 0), media=...)`: what happens inside a transparent shape. `fade_distance` and `fade_color` tint thick glass; `media` is one `media()` or a list of them.
+
+`media(absorption=..., scattering=..., emission=..., eccentricity=0, density=1)`: smoke, fog and fire inside a shape, as POV-Ray's media.
+
+- `absorption`: the colour taken away (red absorption leaves cyan).
+- `scattering`: light bounces off it, as smoke. `eccentricity` (-1 to 1) sends it backwards or forwards.
+- `emission`: it glows.
+- `density`: a number, or a pattern for clouds and flames.
+
+Give the shape a fully transparent surface so the media shows, as POV-Ray's `hollow` with `rgbt 1`:
+
+```python
+sphere((0, 1, 0), 1, material=texture(White, transmit=1,
+    interior=interior(media=media(emission=(2, 0.6, 0.1), density=bozo(scale=0.3)))))
+```
+
+### Ready-made textures
+
+Named after POV-Ray's `textures.inc`, made to look like them in Cycles:
+
+Aluminum, Blood_Marble, Brass_Metal, Bronze_Metal, Brown_Agate, Brushed_Aluminum, Candy_Cane, Cherry_Wood, Chrome_Metal, Cloud_Sky, Copper_Metal, Dark_Wood, Glass, Glass2, Glass3, Gold_Metal, Green_Glass, Jade, Mirror, Pine_Wood, Pink_Granite, Polished_Chrome, Red_Marble, Rubber, Ruby_Glass, Sapphire_Agate, Silver_Metal, Tan_Wood, Water, White_Marble.
+
+```python
+sphere((0, 1, 0), 1, material=Jade)
+```
 
 ## Camera
 

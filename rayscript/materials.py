@@ -1,8 +1,13 @@
-"""Material descriptions and their Cycles shaders (Principled BSDF)."""
+"""Material descriptions: POV-Ray's texture (pigment, normal, finish, interior)
+and the quick presets (matte, plastic, metal, glass, emissive).
 
-from dataclasses import dataclass
+These are plain, hashable descriptions; shading.py turns them into Cycles
+materials, one per distinct description.
+"""
 
-import bpy
+from dataclasses import dataclass, field, replace
+
+from .patterns import WHITE, Pattern, parse_color, parse_pigment
 
 TAG = "rayscript"
 
@@ -24,94 +29,147 @@ DEFAULT_COLOR = (0.8, 0.8, 0.8)
 
 
 # ---------------------------------------------------------------------------
-# Colours and patterns
+# Finish, interior, media
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class Checker:
-    """POV-Ray's checker pattern: alternating cubes of two colours."""
-    color1: tuple
-    color2: tuple
-    size: float
+class Finish:
+    """How the surface takes light, as POV-Ray's finish."""
+    ambient: float = 0.0        # glows in its own colour
+    diffuse: float = 1.0        # how much of the colour is reflected diffusely
+    roughness: float = 0.5      # 0 mirror-sharp highlights, 1 dull
+    specular: float = 0.5       # highlight strength (Blender's Specular IOR Level)
+    reflection: float = 0.0     # mirror on top, as POV-Ray's reflection
+    reflection_roughness: float = 0.0
+    metallic: float = 0.0       # 1: the colour tints reflections, as metal
+    coat: float = 0.0           # clear lacquer
+    irid: float = 0.0           # thin-film thickness 0-1 (0-1000 nm): soap bubble colours
+    subsurface: float = 0.0     # light enters and scatters, as wax and skin
+    subsurface_radius: float = 0.1
+    sheen: float = 0.0          # soft rim, as velvet
 
 
-def _srgb_to_linear(c):
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def finish(*, ambient=0.0, diffuse=1.0, roughness=None, specular=None, phong=None,
+           phong_size=40.0, reflection=0.0, reflection_roughness=0.0, metallic=0.0,
+           coat=0.0, irid=0.0, subsurface=0.0, subsurface_radius=0.1, sheen=0.0):
+    """POV-Ray's finish. phong and phong_size set highlights as POV-Ray does;
+    roughness and specular set them directly."""
+    if phong is not None:
+        if roughness is None:
+            roughness = min(max((2.0 / (float(phong_size) + 2.0)) ** 0.5, 0.02), 1.0)
+        if specular is None:
+            specular = 0.5 + 0.5 * min(max(float(phong), 0.0), 1.0)
+    return Finish(
+        ambient=float(ambient), diffuse=float(diffuse),
+        roughness=0.5 if roughness is None else float(roughness),
+        specular=0.5 if specular is None else float(specular),
+        reflection=min(max(float(reflection), 0.0), 1.0),
+        reflection_roughness=float(reflection_roughness),
+        metallic=float(bool(metallic) if isinstance(metallic, bool) else metallic),
+        coat=float(coat), irid=float(irid), subsurface=float(subsurface),
+        subsurface_radius=float(subsurface_radius), sheen=float(sheen))
 
 
-def parse_color(value):
-    """Accept (r, g, b) in linear 0-1, a gray number, or an sRGB hex string."""
-    if isinstance(value, Checker):
-        return value
-    if isinstance(value, (int, float)):
-        v = float(value)
-        return (v, v, v)
-    if isinstance(value, str):
-        s = value.lstrip("#")
-        if len(s) != 6:
-            raise ValueError(f"colour {value!r} must be a hex string like '#rrggbb'")
-        try:
-            rgb = [int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
-        except ValueError:
-            raise ValueError(f"colour {value!r} is not a valid hex string") from None
-        return tuple(round(_srgb_to_linear(c), 6) for c in rgb)
-    try:
-        r, g, b = (float(c) for c in value[:3])
-    except (TypeError, ValueError):
-        raise ValueError(f"colour {value!r} must be (r, g, b), a number or '#rrggbb'") from None
-    return (r, g, b)
+@dataclass(frozen=True)
+class Media:
+    """Something inside a shape: smoke, fog, fire, as POV-Ray's media."""
+    absorption: tuple = (0.0, 0.0, 0.0)
+    scattering: tuple = (0.0, 0.0, 0.0)
+    emission: tuple = (0.0, 0.0, 0.0)
+    eccentricity: float = 0.0
+    density: object = 1.0       # a number or a Pattern
 
 
-def checker(color1=(1.0, 1.0, 1.0), color2=(0.0, 0.0, 0.0), size=1.0):
-    """Checker pattern, usable wherever a colour is expected."""
-    if size <= 0:
-        raise ValueError("checker size must be greater than 0")
-    return Checker(parse_color(color1), parse_color(color2), float(size))
+def media(*, absorption=None, scattering=None, emission=None, eccentricity=0.0, density=1.0):
+    """POV-Ray's media. absorption: the colour taken away (a red absorption leaves
+    cyan); scattering: the colour light bounces off; emission: the colour it glows.
+    density: a number or a pattern."""
+    if not isinstance(density, Pattern):
+        density = float(density)
+    zero = (0.0, 0.0, 0.0)
+    return Media(
+        absorption=parse_color(absorption) if absorption is not None else zero,
+        scattering=parse_color(scattering) if scattering is not None else zero,
+        emission=parse_color(emission) if emission is not None else zero,
+        eccentricity=min(max(float(eccentricity), -0.99), 0.99), density=density)
+
+
+@dataclass(frozen=True)
+class Interior:
+    """What happens inside a transparent shape, as POV-Ray's interior."""
+    ior: float = 1.45
+    fade_distance: float = 0.0  # 0: no fading
+    fade_color: tuple = (0.0, 0.0, 0.0)
+    media: tuple = ()
+
+
+def interior(*, ior=1.45, fade_distance=0.0, fade_color=(0, 0, 0), media=()):
+    """POV-Ray's interior. fade_distance and fade_color tint thick glass;
+    media is one media() or a list of them."""
+    if isinstance(media, Media):
+        media = (media,)
+    return Interior(ior=float(ior), fade_distance=max(float(fade_distance), 0.0),
+                    fade_color=parse_color(fade_color), media=tuple(media))
 
 
 # ---------------------------------------------------------------------------
-# Material descriptions
+# Material
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Material:
-    """A Principled BSDF setup. Equal descriptions share one Blender material."""
     label: str
-    color: object = DEFAULT_COLOR
-    roughness: float = 0.5
-    metallic: float = 0.0
-    transmission: float = 0.0
-    ior: float = 1.45
-    coat: float = 0.0
+    pigment: object = DEFAULT_COLOR     # a colour or a Pattern
+    normal: object = None               # a Pattern or None
+    finish: Finish = field(default_factory=Finish)
+    interior: Interior = field(default_factory=Interior)
+    filter: float = 0.0                 # transparent, tinted by the pigment (glass)
+    transmit: float = 0.0               # transparent, untinted (see-through)
     emission: tuple = (0.0, 0.0, 0.0)
     emission_strength: float = 0.0
-    alpha: float = 1.0
+
+    @property
+    def viewport_color(self):
+        p = self.pigment
+        return p.first_color if isinstance(p, Pattern) else p
+
+
+def texture(pigment=DEFAULT_COLOR, *, normal=None, finish=None, interior=None,
+            filter=0.0, transmit=0.0, name=None):
+    """POV-Ray's texture: pigment (a colour or a pattern), normal (a pattern),
+    finish(), interior(). filter: tinted transparency, as glass; transmit:
+    untinted transparency."""
+    if normal is not None and not isinstance(normal, Pattern):
+        raise ValueError("normal must be a pattern, such as bumps(0.5)")
+    return Material(
+        label=name or "texture", pigment=parse_pigment(pigment), normal=normal,
+        finish=finish or Finish(), interior=interior or Interior(),
+        filter=min(max(float(filter), 0.0), 1.0), transmit=min(max(float(transmit), 0.0), 1.0))
 
 
 def material(color=DEFAULT_COLOR, *, roughness=0.5, metallic=0.0, transmission=0.0,
              ior=1.45, coat=0.0, emission=None, emission_strength=1.0, alpha=1.0,
-             name=None):
-    """General material; the named presets below are shortcuts for it."""
+             normal=None, name=None):
+    """General material in Blender's terms; texture() is the POV-Ray way."""
     em = parse_color(emission) if emission is not None else (0.0, 0.0, 0.0)
-    if isinstance(em, Checker):
-        raise ValueError("emission must be a colour, not a pattern")
-    return Material(
-        label=name or "material", color=parse_color(color),
-        roughness=float(roughness), metallic=float(metallic),
-        transmission=float(transmission), ior=float(ior), coat=float(coat),
-        emission=em, emission_strength=float(emission_strength) if emission is not None else 0.0,
-        alpha=float(alpha))
+    m = texture(color, normal=normal,
+                finish=Finish(roughness=float(roughness), metallic=float(metallic),
+                              coat=float(coat)),
+                interior=Interior(ior=float(ior)), filter=transmission,
+                transmit=1.0 - float(alpha), name=name or "material")
+    return replace(m, emission=em,
+                   emission_strength=float(emission_strength) if emission is not None else 0.0)
 
 
-def matte(color=DEFAULT_COLOR, *, name=None):
-    return material(color, roughness=0.9, name=name or "matte")
+def matte(color=DEFAULT_COLOR, *, normal=None, name=None):
+    return material(color, roughness=0.9, normal=normal, name=name or "matte")
 
 
-def plastic(color=DEFAULT_COLOR, *, roughness=0.25, name=None):
-    return material(color, roughness=roughness, coat=0.5, name=name or "plastic")
+def plastic(color=DEFAULT_COLOR, *, roughness=0.25, normal=None, name=None):
+    return material(color, roughness=roughness, coat=0.5, normal=normal, name=name or "plastic")
 
 
-def metal(kind="silver", *, roughness=0.15, name=None):
+def metal(kind="silver", *, roughness=0.15, normal=None, name=None):
     """A metal by name (see METALS) or by colour."""
     if isinstance(kind, str) and not kind.startswith("#"):
         key = kind.lower()
@@ -120,75 +178,20 @@ def metal(kind="silver", *, roughness=0.15, name=None):
         color, label = METALS[key], f"metal {key}"
     else:
         color, label = kind, "metal"
-    return material(color, roughness=roughness, metallic=1.0, name=name or label)
+    return material(color, roughness=roughness, metallic=1.0, normal=normal, name=name or label)
 
 
-def glass(color=(1.0, 1.0, 1.0), *, ior=1.5, roughness=0.0, name=None):
-    return material(color, roughness=roughness, transmission=1.0, ior=ior,
-                    name=name or "glass")
+def glass(color=WHITE, *, ior=1.5, roughness=0.0, fade_distance=0.0, fade_color=(0, 0, 0),
+          normal=None, name=None):
+    """Clear or tinted glass. fade_distance and fade_color tint it more where it is thick."""
+    return texture(color, normal=normal, finish=Finish(roughness=float(roughness)),
+                   interior=interior(ior=ior, fade_distance=fade_distance, fade_color=fade_color),
+                   filter=1.0, name=name or "glass")
 
 
-def emissive(color=(1.0, 1.0, 1.0), *, strength=5.0, name=None):
-    return material((0.0, 0.0, 0.0), roughness=1.0, emission=color,
-                    emission_strength=strength, name=name or "emissive")
+def emissive(color=WHITE, *, strength=5.0, name=None):
+    m = material((0.0, 0.0, 0.0), roughness=1.0, emission=color, name=name or "emissive")
+    return replace(m, emission_strength=float(strength))
 
 
 DEFAULT_MATERIAL = Material(label="default")
-
-
-# ---------------------------------------------------------------------------
-# Blender materials
-# ---------------------------------------------------------------------------
-
-def _viewport_color(color):
-    return color.color1 if isinstance(color, Checker) else color
-
-
-def create_blender_material(spec):
-    mat = bpy.data.materials.new(f"RayScript {spec.label}")
-    mat[TAG] = True
-    nt = mat.node_tree
-    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
-    inp = bsdf.inputs
-
-    if isinstance(spec.color, Checker):
-        coords = nt.nodes.new("ShaderNodeTexCoord")
-        tex = nt.nodes.new("ShaderNodeTexChecker")
-        coords.location = (bsdf.location.x - 500, bsdf.location.y)
-        tex.location = (bsdf.location.x - 300, bsdf.location.y)
-        tex.inputs["Color1"].default_value = (*spec.color.color1, 1.0)
-        tex.inputs["Color2"].default_value = (*spec.color.color2, 1.0)
-        # Blender's cells are 1/scale wide; POV-Ray's checker cells are 1 unit.
-        tex.inputs["Scale"].default_value = 1.0 / spec.color.size
-        nt.links.new(coords.outputs["Object"], tex.inputs["Vector"])
-        nt.links.new(tex.outputs["Color"], inp["Base Color"])
-    else:
-        inp["Base Color"].default_value = (*spec.color, 1.0)
-
-    inp["Roughness"].default_value = spec.roughness
-    inp["Metallic"].default_value = spec.metallic
-    inp["Transmission Weight"].default_value = spec.transmission
-    inp["IOR"].default_value = spec.ior
-    inp["Coat Weight"].default_value = spec.coat
-    inp["Emission Color"].default_value = (*spec.emission, 1.0)
-    inp["Emission Strength"].default_value = spec.emission_strength
-    inp["Alpha"].default_value = spec.alpha
-
-    mat.diffuse_color = (*_viewport_color(spec.color), spec.alpha)
-    mat.roughness = spec.roughness
-    mat.metallic = spec.metallic
-    return mat
-
-
-class MaterialCache:
-    """One Blender material per distinct description during a build."""
-
-    def __init__(self):
-        self._made = {}
-
-    def get(self, spec):
-        mat = self._made.get(spec)
-        if mat is None:
-            mat = create_blender_material(spec)
-            self._made[spec] = mat
-        return mat
