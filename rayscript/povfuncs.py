@@ -90,6 +90,34 @@ class Missing:
     def __iter__(self):
         return iter(())
 
+    def __len__(self):
+        return 0
+
+    # Maths with a missing value gives a missing value; it counts as 0 and false.
+    def _same(self, *_a):
+        return self
+
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _same
+    __truediv__ = __rtruediv__ = __floordiv__ = __rfloordiv__ = _same
+    __mod__ = __rmod__ = __pow__ = __rpow__ = __matmul__ = __rmatmul__ = _same
+    __neg__ = __pos__ = __abs__ = _same
+
+    def _false(self, _other):
+        return False
+
+    __lt__ = __le__ = __gt__ = __ge__ = _false
+
+    def __bool__(self):
+        return False
+
+    def __int__(self):
+        return 0
+
+    __index__ = __int__
+
+    def __float__(self):
+        return 0.0
+
     def __repr__(self):
         return f"<missing {self.name}>"
 

@@ -144,8 +144,13 @@ class _Look:
 # Converter
 # ---------------------------------------------------------------------------
 
+def _pov_str(value):
+    """str() as the converted code uses it, for working out #include names."""
+    return value if isinstance(value, str) else repr(value)
+
+
 class Converter:
-    def __init__(self, text, source_name, include_resolver=None):
+    def __init__(self, text, source_name, include_resolver=None, include_names=None):
         self.tokens = tokenize(text)
         self.pos = 0
         self.lines = []
@@ -155,8 +160,11 @@ class Converter:
         self.source_name = source_name
         self.include_resolver = include_resolver or (lambda name: None)
         self.includes = []        # (pov include path, converted .py name)
+        self.include_names = include_names or (lambda path: set())
+        self.imported = set()     # names declared by the included files
         self.unsupported = 0
         self.fn_params = []       # variables of the function being converted
+        self.constants = {}       # #declared numbers and strings, for #include names
 
     # -- token helpers --------------------------------------------------------
 
@@ -267,10 +275,21 @@ class Converter:
             self.lines[header:header] = block
         return "\n".join(self.lines) + "\n"
 
+    def declared_names(self):
+        """Names this file declares (variables and functions)."""
+        names = set()
+        assign = re.compile(r"^(?:def\s+(\w+)|(\w+)(?:\[.*\])?\s*=[^=])")
+        for line in self.lines:
+            m = assign.match(line.strip())
+            if m:
+                names.add(next(g for g in m.groups() if g))
+        return names | self.imported
+
     def missing_names(self):
         """Names used but never declared here and unknown to RayScript."""
         from .language import namespace
-        known = set(namespace()) | set(CONSTANTS) | set(FUNCTIONS) | {"_shapes"}
+        known = (set(namespace()) | set(CONSTANTS) | set(FUNCTIONS) | self.imported
+                 | {"_shapes", "include"})
         declared, used = set(), set()
         assign = re.compile(r"^\s*(?:def\s+(\w+)|for\s+(\w+)\s+in|(\w+)(?:\[.*\])?\s*=[^=])")
         for line in self.lines:
@@ -439,6 +458,22 @@ class Converter:
         self.accept(";")
         if value is not None:
             self.emit(f"{target} = {value}")
+            if target == name:
+                known = self.constant(value)
+                if known is None:
+                    self.constants.pop(name, None)
+                else:
+                    self.constants[name] = known
+
+    def constant(self, expr):
+        """The value of an expression made of numbers, strings and known
+        #declares, or None."""
+        try:
+            result = eval(expr, {"__builtins__": {}, "str": _pov_str, "int": int,
+                                 "float": float, "len": len}, dict(self.constants))
+        except Exception:
+            return None
+        return result if isinstance(result, (int, float, str)) else None
 
     def value(self):
         """The right-hand side of #declare: an object, texture part, array or expression."""
@@ -605,8 +640,14 @@ class Converter:
             self.accept("#break")
 
     def include(self, line):
-        t = self.next()
-        name = t.value.strip('"')
+        if self.peek().kind == "str":
+            name = self.next().value.strip('"')
+        else:  # a name worked out from #declares, such as concat(Name, ".inc")
+            expr = self.expression()
+            name = self.constant(expr)
+            if not isinstance(name, str):
+                self.note(f"#include {expr} (the file name can't be worked out)", line)
+                return
         base = os.path.basename(name).lower()
         if base in BUILT_IN_INCLUDES:
             self.emit(f"# {name}: built into RayScript")
@@ -615,6 +656,7 @@ class Converter:
         if path:
             py = converted_name(path)
             self.includes.append((path, py))
+            self.imported |= self.include_names(path)
             self.emit(f'include("{py}")')
         elif base in STANDARD_INCLUDES:
             self.emit(f"# {name}: POV-Ray's standard include; names from it may be missing")
@@ -799,7 +841,7 @@ class Converter:
         if t.value in ("rgb", "rgbf", "rgbt", "rgbft", "srgb", "srgbf", "srgbt", "srgbft"):
             self.next()
             kind = t.value.lstrip("s")
-            e = self.unary(False)
+            e = self.add_expr(False)
             if kind == "rgb":
                 rgb = e
             else:
@@ -1463,11 +1505,14 @@ class Converter:
             self.note(f"{v} in pigment", t.line)
         if name:
             expr = self.pattern_call(name, first, kw)
+            if "color_map" in kw:
+                filt = filt or self.map_clear[0]
+                trans = trans or self.map_clear[1]
         return expr or quick or "White", filt, trans
 
     def color_map(self):
         self.expect("{")
-        stops = []
+        stops, clear = [], []
         while not self.accept("}"):
             if not self.accept("["):
                 self.next()
@@ -1478,13 +1523,23 @@ class Converter:
                 self.accept(",")
                 positions.append(self.expression())
             self.accept(",")
-            colors = [self.color()[0]]
+            parts = [self.color()]
             if len(positions) == 2:
                 self.accept(",")
-                colors.append(self.color()[0])
+                parts.append(self.color())
             self.expect("]")
-            stops += [f"({p}, {c})" for p, c in zip(positions, colors)]
+            stops += [f"({p}, {c[0]})" for p, c in zip(positions, parts)]
+            clear += [(c[1], c[2]) for c in parts]
+        # Patterns have one filter and transmit: the average of the map's.
+        self.map_clear = (self.average(f for f, _ in clear), self.average(t for _, t in clear))
         return f"[{', '.join(stops)}]"
+
+    @staticmethod
+    def average(values):
+        values = [v or "0" for v in values]
+        if all(v == "0" for v in values):
+            return None
+        return f"({' + '.join(values)}) / {len(values)}"
 
     def normal_block(self):
         self.expect("{")
@@ -1553,10 +1608,11 @@ class Converter:
                 args["roughness"] = f"min(sqrt({self.expression()}), 1)"
             elif v == "reflection":
                 if self.accept("{"):
-                    values = []
+                    values, fresnel = [], False
                     while not self.accept("}"):
                         if self.at("fresnel", "metallic"):
                             w = self.next().value
+                            fresnel = fresnel or w == "fresnel"
                             if self.peek().kind == "num":
                                 self.next()
                             if w == "metallic":
@@ -1569,7 +1625,9 @@ class Converter:
                         values.append(self.amount())
                         self.accept(",")
                     if values:
-                        args["reflection"] = values[-1]
+                        # With fresnel, surfaces reflect more at grazing angles, as
+                        # Cycles' surfaces (and glass) already do: keep the minimum.
+                        args["reflection"] = values[0] if fresnel else values[-1]
                 else:
                     args["reflection"] = self.amount()
             elif v == "irid":
@@ -1940,7 +1998,7 @@ def converted_name(path):
     return f"{stem}_{ext.lstrip('.').lower()}.py"
 
 
-def convert_file(path, texts=None, done=None):
+def convert_file(path, texts=None, done=None, names=None):
     """Convert a .pov file (and the .inc files it includes) to .py files beside them.
 
     texts maps paths to unsaved editor contents. Returns (main .py path, all
@@ -1948,6 +2006,7 @@ def convert_file(path, texts=None, done=None):
     """
     texts = texts or {}
     done = done if done is not None else {}
+    names = names if names is not None else {}  # path -> names the file declares
     path = os.path.abspath(path)
     if path in done:
         return done[path], set(done)
@@ -1967,16 +2026,21 @@ def convert_file(path, texts=None, done=None):
         full = os.path.normpath(os.path.join(folder, name))
         return full if os.path.isfile(full) else None
 
+    def include_names(inc):
+        # Convert an included file first, so its names aren't taken as missing.
+        convert_file(inc, texts, done, names)
+        return names.get(inc, set())
+
     out = os.path.join(folder, converted_name(path))
     done[path] = out
+    names[path] = set()
     try:
-        conv = Converter(source, os.path.basename(path), resolve)
+        conv = Converter(source, os.path.basename(path), resolve, include_names)
         code = conv.convert()
     except PovError as exc:
         exc.file = path
         raise
-    for inc, _ in conv.includes:
-        convert_file(inc, texts, done)
+    names[path] = conv.declared_names()
     old = None
     if os.path.isfile(out):
         with open(out, encoding="utf-8") as fh:

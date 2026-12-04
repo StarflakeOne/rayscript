@@ -1,5 +1,23 @@
 # Release Notes
 
+## 0.6.1
+
+More POV-Ray files convert and build.
+
+### POV-Ray files
+- A name from an include file RayScript doesn't have no longer stops the build: maths with it gives a missing value, and what is made from it is left out. A texture made from one gives the default look.
+- Names declared in a scene's own include files are no longer taken as missing.
+- **#include** with a file name worked out from #declares, such as concat(Name, ".inc").
+- Colours take a whole expression, as in rgb <0.9, 0.9, 0.9> * 1.9 or srgb 1 - Color.
+- A color_map with filter or transmit makes the pattern see-through.
+- reflection { min, max fresnel } keeps the minimum; Cycles' surfaces already reflect more at grazing angles.
+
+### Language
+- Vectors do maths as in POV-Ray: a number counts as that number on every axis, and * and / work axis by axis. vdot gives the dot product.
+
+### Next
+- Animation, POV-Ray's standard include files (rand.inc, math.inc, transforms.inc, metals.inc, woods.inc...) and warp (0.7.0).
+
 ## 0.6.0
 
 Shapes from functions, and every example and manual picture checked and redone.

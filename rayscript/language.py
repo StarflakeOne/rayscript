@@ -8,9 +8,11 @@ All coordinates are in POV-Ray's system (y up, z into the screen) and all
 angles are in degrees.
 """
 
+import functools
 import math
 import os
 import random
+import types
 
 import bpy
 from mathutils import Matrix, Vector
@@ -112,6 +114,31 @@ def _segments(value):
     return value
 
 
+# Arguments about the look: a missing one gives the default look instead of
+# leaving the whole shape out.
+_LOOK_ARGS = {"finish", "interior", "material", "media", "normal"}
+
+
+def _has_missing(value, depth=0):
+    if isinstance(value, povfuncs.Missing):
+        return True
+    if depth < 3 and isinstance(value, (list, tuple)):
+        return any(_has_missing(v, depth + 1) for v in value)
+    return False
+
+
+def _skip_missing(fn):
+    """Leave out what is made from a name RayScript doesn't have (from a POV-Ray
+    include file) instead of failing: the result is missing as well."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        if _has_missing(args) or any(_has_missing(v) for k, v in kwargs.items()
+                                     if k not in _LOOK_ARGS):
+            return povfuncs.Missing(fn.__name__)
+        return fn(*args, **kwargs)
+    return wrapper
+
+
 def _material(value):
     if value is None or isinstance(value, materials.Material):
         return value
@@ -163,16 +190,22 @@ class Shape:
         return s
 
     def translate(self, offset):
+        if _has_missing(offset):
+            return povfuncs.Missing('translate')
         s = self._copy()
         s.matrix = Matrix.Translation(vec3(offset, "translate")) @ s.matrix
         return s
 
     def rotate(self, angles):
+        if _has_missing(angles):
+            return povfuncs.Missing('rotate')
         s = self._copy()
         s.matrix = _rotation_matrix(angles) @ s.matrix
         return s
 
     def scale(self, amount):
+        if _has_missing(amount):
+            return povfuncs.Missing('scale')
         s = self._copy()
         s.matrix = _scale_matrix(amount) @ s.matrix
         return s
@@ -920,11 +953,64 @@ def rand(stream):
     return stream.random()
 
 
+class PovVector(Vector):
+    """A vector that does maths as in POV-Ray: a number counts as that number
+    on every axis, and * and / work axis by axis."""
+
+    def _other(self, other):
+        if isinstance(other, (int, float)):
+            return Vector((float(other),) * len(self))
+        if isinstance(other, (tuple, list, Vector)) and len(other) == len(self):
+            return Vector(other)
+        return None
+
+    def _pair(self, other, op):
+        o = self._other(other)
+        if o is None:
+            return NotImplemented
+        return PovVector(op(a, b) for a, b in zip(self, o))
+
+    def __add__(self, other):
+        return self._pair(other, lambda a, b: a + b)
+
+    def __radd__(self, other):
+        return self._pair(other, lambda a, b: b + a)
+
+    def __sub__(self, other):
+        return self._pair(other, lambda a, b: a - b)
+
+    def __rsub__(self, other):
+        return self._pair(other, lambda a, b: b - a)
+
+    def __mul__(self, other):
+        return self._pair(other, lambda a, b: a * b)
+
+    def __rmul__(self, other):
+        return self._pair(other, lambda a, b: b * a)
+
+    def __truediv__(self, other):
+        return self._pair(other, lambda a, b: a / b)
+
+    def __rtruediv__(self, other):
+        return self._pair(other, lambda a, b: b / a)
+
+    def __neg__(self):
+        return PovVector(-a for a in self)
+
+    def __pos__(self):
+        return PovVector(self)
+
+
 def vec(*values):
     """A vector that supports arithmetic: vec(1, 2, 3) or vec((1, 2, 3))."""
     if len(values) == 1:
-        values = tuple(values[0])
-    return Vector(values)
+        values = values[0]
+        if isinstance(values, povfuncs.Missing):
+            return values
+        values = tuple(values)
+    if _has_missing(values):
+        return povfuncs.Missing("vec")
+    return PovVector(values)
 
 
 # ---------------------------------------------------------------------------
@@ -957,7 +1043,7 @@ def namespace():
         "metal": materials.metal, "plastic": materials.plastic, "texture": materials.texture,
         # Randomness and vectors (x, y, z as in POV-Ray)
         "rand": rand, "seed": seed, "vec": vec,
-        "x": Vector((1, 0, 0)), "y": Vector((0, 1, 0)), "z": Vector((0, 0, 1)),
+        "x": PovVector((1, 0, 0)), "y": PovVector((0, 1, 0)), "z": PovVector((0, 0, 1)),
     }
     ns.update(patterns.PATTERNS)          # agate, bozo, ..., wood
     ns.update(povfuncs.FUNCTIONS)         # frange, vrotate, select, ... as in POV-Ray
@@ -967,4 +1053,9 @@ def namespace():
     ns.update(shapes_inc.shapes())        # Cube, Cylinder_Y, Hyperboloid_Y, ... as in shapes.inc
     ns["pi"], ns["tau"] = math.pi, math.tau
     ns.update(implicit.function_namespace())  # sin, cos, ..., min, max, f_noise3d: also on grids
+    # CSG leaves out missing parts itself; Missing is the placeholder.
+    keep = {"difference", "intersection", "merge", "union", "Missing"}
+    for name, value in ns.items():
+        if name not in keep and isinstance(value, types.FunctionType) and name != "vec":
+            ns[name] = _skip_missing(value)
     return ns

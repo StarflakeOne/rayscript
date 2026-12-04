@@ -307,7 +307,7 @@ RayScript always renders with Cycles, on the GPU when there is one (Metal on Mac
 - `default(finish=finish(...))` the finish of every `texture()` that doesn't give one, as POV-Ray's `#default`.
 - `include("other.py")` runs another scene file here (relative to this one), as POV-Ray's `#include`. Its names become available.
 - `r = seed(42)` and `rand(r)` give numbers from 0 to 1, the same on every build, as POV-Ray's `seed` and `rand`.
-- `vec(1, 2, 3)` is a vector you can do maths with; `x`, `y` and `z` are the unit vectors, as in POV-Ray: `translate=2 * y`.
+- `vec(1, 2, 3)` is a vector you can do maths with; `x`, `y` and `z` are the unit vectors, as in POV-Ray: `translate=2 * y`. As in POV-Ray, a number counts as that number on every axis (`1 - vec(0.2, 0.5, 0.8)`), and `*` and `/` work axis by axis; use `vdot` for the dot product.
 - `pi`, `sin`, `cos`, `tan`, `sqrt`, `radians` and the rest of Python's `math` are there without importing.
 - POV-Ray's functions: `frange(start, end, step=1)` (as `#for`, end included), `vrotate(v, angles)`, `vaxis_rotate(v, axis, angle)`, `vlength`, `vnormalize`, `vdot`, `vcross`, `select(a, b, c, d)`, `mod` and `ln`.
 - A single number where a vector is expected means that number on every axis, as in POV-Ray: `scale=2`, `box(0, 1)`.

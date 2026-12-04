@@ -279,12 +279,14 @@ Choose a `.pov` file in the panel's file field. RayScript converts it to `<name>
 
 The converter keeps the scene's structure: `#declare` becomes a variable, `#macro` a function, `#while` and `#for` loops, `#if` and `#switch` conditions. Converted scenes use POV-Ray's look: lights without falloff, POV-Ray's default finish and plain colours (`render(look="standard")`).
 
-What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from POV-Ray include files that RayScript doesn't have are listed at the top of the converted file and left out of the scene. Things to know:
+What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from POV-Ray include files that RayScript doesn't have are listed at the top of the converted file, and everything made from them is left out of the scene: a shape whose size or position depends on one, a loop that counts to one. A texture made from one gives the default look. Things to know:
 
 - `colors.inc`, `textures.inc` and `shapes.inc` are built in. Other standard include files (`metals.inc`, `woods.inc`...) aren't yet.
 - `isosurface`, `parametric` (with `function { }` and POV-Ray's `f_sphere`, `f_torus`, `f_rounded_box` and `f_noise3d`), `blob`, `julia_fractal`, `poly`, `cubic`, `quartic`, `quadric` and `bicubic_patch` are converted. `lemon`, `ovus` and `torus_knot` aren't yet.
 - `inverse` works on planes and inside `intersection` (where it cuts); `clipped_by`, `matrix` and `warp` don't yet.
+- `#include` works with a file name worked out from `#declare`s, such as `#include concat(Name, ".inc")`.
 - `#if` inside a block (a camera, a texture...) uses its first branch.
+- A `color_map` with filter or transmit gives the pattern their average.
 - Patterns RayScript doesn't have yet use a similar one, with a comment.
 
 ![A converted POV-Ray file](docs/images/example_tower.png)
