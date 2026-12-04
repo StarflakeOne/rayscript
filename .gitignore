@@ -6,3 +6,4 @@ dist/
 # Converted POV-Ray files
 *_pov.py
 *_inc.py
+!/rayscript/*_inc.py
