@@ -180,20 +180,209 @@ def _ensure_collections(scene):
     return coll, cutters
 
 
-def clear(scene):
-    """Remove everything a previous build created."""
+def clear(scene, keep=False):
+    """Remove everything a previous build created. keep=True keeps the meshes
+    and materials the next build may use again."""
     if scene.world and scene.world.get(TAG):
         scene.world = None
+    objects = set()
     for coll_name in (CUTTERS_NAME, COLLECTION_NAME):
         coll = bpy.data.collections.get(coll_name)
         if coll:
-            for obj in list(coll.all_objects):
-                bpy.data.objects.remove(obj, do_unlink=True)
-    for datablocks in (bpy.data.meshes, bpy.data.materials, bpy.data.cameras,
-                       bpy.data.lights, bpy.data.worlds):
-        for block in list(datablocks):
-            if block.get(TAG) and block.users == 0:
-                datablocks.remove(block)
+            objects.update(coll.all_objects)
+    if keep:
+        # Shapes and groups are kept to be reused by the next build: removing and
+        # making thousands of objects is what takes the time.
+        for coll_name in (CUTTERS_NAME, COLLECTION_NAME):
+            coll = bpy.data.collections.get(coll_name)
+            if coll:
+                _pool.fill((o, coll) for o in coll.objects if o.type in ('MESH', 'EMPTY'))
+        objects = {o for o in objects if o.type not in ('MESH', 'EMPTY')}
+    else:
+        _pool.drain()
+    if objects:
+        bpy.data.batch_remove(objects)  # far faster than one at a time
+    if not keep:
+        _kept.forget()
+        shading.kept.forget()
+    unused = [block for datablocks in (bpy.data.meshes, bpy.data.materials, bpy.data.cameras,
+                                       bpy.data.lights, bpy.data.worlds)
+              for block in datablocks
+              if block.get(TAG) and block.users == 0 and not (keep and block.get(KEY))]
+    if unused:
+        bpy.data.batch_remove(unused)
+
+
+# ---------------------------------------------------------------------------
+# Keeping meshes and materials between builds
+# ---------------------------------------------------------------------------
+
+KEY = "rayscript_key"
+
+
+def _freeze(value, depth=0):
+    """A hashable stand-in for a shape parameter: equal for equal values."""
+    if isinstance(value, (int, float, str, bool, type(None))):
+        return value
+    if isinstance(value, (Vector, tuple, list)):
+        return tuple(_freeze(v, depth) for v in value)
+    if isinstance(value, dict):
+        return tuple(sorted((k, _freeze(v, depth)) for k, v in value.items()))
+    if callable(value):
+        return _freeze_function(value, depth)
+    if hasattr(value, "__dataclass_fields__"):
+        return value  # materials and patterns compare by value
+    return ("object", id(value))
+
+
+def _freeze_function(fn, depth):
+    """Functions (as an isosurface's) by their code and the values they use, so
+    an unchanged function in a rebuilt file matches."""
+    fn = getattr(fn, "__wrapped__", fn)
+    code = getattr(fn, "__code__", None)
+    if code is None or depth > 4:
+        return ("function", getattr(fn, "__module__", ""), getattr(fn, "__qualname__", id(fn)))
+    cells = tuple(_freeze(c.cell_contents, depth + 1) for c in (fn.__closure__ or ())
+                  if _cell_ok(c))
+    globs = getattr(fn, "__globals__", {})
+    names = tuple((n, _freeze(globs[n], depth + 1)) for n in _names(code) if n in globs)
+    return ("code", code, cells, _freeze(fn.__defaults__ or (), depth + 1), names)
+
+
+def _cell_ok(cell):
+    try:
+        cell.cell_contents
+    except ValueError:
+        return False
+    return True
+
+
+def _names(code):
+    """The global names a function's code (and the code inside it) uses."""
+    out = set(code.co_names)
+    for const in code.co_consts:
+        if hasattr(const, "co_names"):
+            out.update(_names(const))
+    return sorted(out)
+
+
+class _Kept:
+    """Meshes made by earlier builds, by what they were made from. A shape that
+    hasn't changed gets its mesh back instead of building it again, and equal
+    shapes in one build share one mesh."""
+
+    def __init__(self):
+        self.meshes = {}   # key -> mesh name
+        self.used = set()  # keys used by the build running now
+
+    def forget(self):
+        self.meshes.clear()
+        self.used.clear()
+
+    def get(self, key):
+        name = self.meshes.get(key)
+        mesh = bpy.data.meshes.get(name) if name else None
+        if mesh is not None and mesh.get(KEY) == _key_text(key):
+            self.used.add(key)
+            return mesh
+        return None
+
+    def put(self, key, mesh):
+        mesh[KEY] = _key_text(key)
+        self.meshes[key] = mesh.name
+        self.used.add(key)
+
+    def start(self):
+        self.used = set()
+
+    def finish(self):
+        """Remove the kept meshes this build didn't use."""
+        for key in [k for k in self.meshes if k not in self.used]:
+            mesh = bpy.data.meshes.get(self.meshes.pop(key))
+            if mesh is not None and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+
+
+def _key_text(key):
+    return str(hash(key))
+
+
+_kept = _Kept()
+
+
+class _Pool:
+    """Objects from the last build, to be reused (renamed, moved, given new
+    meshes) by the next one; what isn't reused is removed after it."""
+
+    def __init__(self):
+        self.free = {}   # (type, name without .001) -> [(object, its collection)]
+
+    def fill(self, pairs):
+        for obj, coll in pairs:
+            self.free.setdefault((obj.type, obj.name.split(".")[0]), []).append((obj, coll))
+
+    def take(self, kind, name):
+        # The same name first: renaming thousands of objects is slow.
+        for key in [(kind, name)] + [k for k in self.free if k[0] == kind]:
+            items = self.free.get(key, [])
+            while items:
+                obj, coll = items.pop()
+                try:
+                    if obj.type == kind:
+                        return obj, coll
+                except ReferenceError:  # removed meanwhile (undo, a new file)
+                    continue
+        return None, None
+
+    def drain(self):
+        """Remove what is left."""
+        leftover = []
+        for items in self.free.values():
+            for obj, _ in items:
+                try:
+                    if obj.get(TAG):
+                        leftover.append(obj)
+                except ReferenceError:
+                    pass
+            items.clear()
+        if leftover:
+            bpy.data.batch_remove(leftover)
+
+
+_pool = _Pool()
+
+
+def _reuse(kind, name, data, coll):
+    """An object from the last build, made like new and in coll, or a new one."""
+    obj, old_coll = _pool.take(kind, name)
+    if obj is None:
+        obj = bpy.data.objects.new(name, data)
+        coll.objects.link(obj)
+        return obj
+    if old_coll != coll:
+        old_coll.objects.unlink(obj)
+        coll.objects.link(obj)
+    if obj.parent is not None:
+        obj.parent = None
+    if obj.modifiers:
+        obj.modifiers.clear()
+    if kind == 'MESH' and obj.data != data:
+        obj.data = data
+    if not obj.name.startswith(name):
+        obj.name = name
+    # Only what differs is set: every change makes Blender update the object.
+    if obj.display_type != 'TEXTURED':
+        obj.display_type = 'TEXTURED'
+    if obj.hide_render:
+        obj.hide_render = False
+    for prop in ("visible_camera", "visible_shadow", "visible_glossy"):
+        if not getattr(obj, prop):
+            setattr(obj, prop, True)
+    return obj
+
+
+def forget_kept():
+    _kept.forget()
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +406,11 @@ class _Realizer:
         self.preview = preview
         self.materials = shading.MaterialCache()
         self.count = 0
+        self.reused = 0  # meshes kept from the last build or shared
 
     def _link(self, obj, coll):
+        """Count an object made (or reused) in coll."""
         obj[TAG] = True
-        coll.objects.link(obj)
         self.count += 1
         return obj
 
@@ -291,23 +481,63 @@ class _Realizer:
         if "no_reflection" in flags:
             obj.visible_glossy = False
 
-    def _mesh_object(self, shape, matrix, mat, flags, coll):
+    def _shape_key(self, shape):
+        """What a shape's mesh is made from, or None for models (made from files
+        and objects, which RayScript doesn't follow)."""
+        if shape.kind in ("mesh", "blender_object"):
+            return None
+        try:
+            key = (shape.kind, _freeze(shape.params), self._segments(shape),
+                   self._spline_steps(), self.preview)
+            hash(key)
+        except (TypeError, ValueError, RecursionError):
+            return None
+        return key
+
+    def _mesh_object(self, shape, matrix, mat, flags, coll, csg=False):
+        """csg: the object is cut or cuts. Booleans take the cut surface's material
+        from the mesh, so those meshes carry their material (and are kept by it)."""
         name = shape.name or shape.kind
+        own_materials = False
         if shape.kind == "mesh":
             mesh = sources.load_file(shape.params["path"]).copy()
             mesh.name = name
+            own_materials = not mat and any(mesh.materials)
         elif shape.kind == "blender_object":
             mesh = sources.mesh_from_object(shape.params["object"])
             mesh.name = name
+            own_materials = not mat and any(mesh.materials)
         else:
-            mesh = self._primitive_mesh(shape, name)
+            key = self._shape_key(shape)
+            if key and csg:
+                key = (key, mat or materials.DEFAULT_MATERIAL)
+                try:
+                    hash(key)
+                except TypeError:
+                    key = None
+            mesh = _kept.get(key) if key else None
+            if mesh is None:
+                mesh = self._primitive_mesh(shape, name)
+                if key:
+                    _kept.put(key, mesh)
+            else:
+                self.reused += 1
         mesh[TAG] = True
-        # Models keep their own materials unless the scene gives one.
-        if mat or not any(mesh.materials):
+        if not own_materials and len(mesh.materials) != 1:
             mesh.materials.clear()
             mesh.polygons.foreach_set("material_index", [0] * len(mesh.polygons))
-            mesh.materials.append(self.materials.get(mat or materials.DEFAULT_MATERIAL))
-        obj = bpy.data.objects.new(name, mesh)
+            mesh.materials.append(None)
+        obj = _reuse('MESH', name, mesh, coll)
+        if not own_materials:
+            material = self.materials.get(mat or materials.DEFAULT_MATERIAL)
+            if csg:
+                mesh.materials[0] = material
+                obj.material_slots[0].link = 'DATA'
+            else:
+                # The material belongs to the object, so equal shapes share one mesh.
+                slot = obj.material_slots[0]
+                slot.link = 'OBJECT'
+                slot.material = material
         obj.matrix_world = geometry.matrix_to_blender(matrix)
         self._apply_flags(obj, flags)
         return self._link(obj, coll)
@@ -318,10 +548,10 @@ class _Realizer:
         flags = shape.flags | inherited_flags
 
         if not shape.children:
-            return self._mesh_object(shape, matrix, mat, flags, coll)
+            return self._mesh_object(shape, matrix, mat, flags, coll, csg=need_mesh)
 
         if shape.kind == "union" and not need_mesh:
-            group = bpy.data.objects.new(shape.name or "union", None)
+            group = _reuse('EMPTY', shape.name or "union", None, coll)
             group.empty_display_size = 0.5
             self._link(group, coll)
             for child in shape.children:
@@ -671,12 +901,17 @@ def build(path, scene, texts=None, preview=False):
     size = (int(r.resolution_x * r.resolution_percentage / 100),
             int(r.resolution_y * r.resolution_percentage / 100))
     ctx, files = run_file(path, texts, scene.frame_current, stored_animation(scene), size)
-    clear(scene)
+    clear(scene, keep=True)
     coll, cutters = _ensure_collections(scene)
+    _kept.start()
+    shading.kept.start()
     try:
         realizer = _Realizer(ctx, scene, coll, cutters, preview)
         for shape in ctx.shapes:
             realizer.realize(shape, Matrix.Identity(4), None, frozenset(), False, coll)
+        _pool.drain()
+        _kept.finish()
+        shading.kept.finish()
         _apply_render(ctx, scene, os.path.abspath(path))
         _make_camera(ctx, coll, scene)
         _make_lights(ctx, coll)
@@ -687,4 +922,6 @@ def build(path, scene, texts=None, preview=False):
     except Exception as exc:
         print(traceback.format_exc(), file=sys.stderr)
         raise SceneError(f"{type(exc).__name__}: {exc}", path, files=files) from None
+    finally:
+        _pool.drain()  # what wasn't reused goes, also when the build failed
     return BuildResult(realizer.count, time.perf_counter() - start, files)

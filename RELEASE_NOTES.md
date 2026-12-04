@@ -1,5 +1,29 @@
 # Release Notes
 
+## 0.8.0
+
+Speed, Convert to Blender, and Remove from File and Uninstall.
+
+### Speed
+- **Shared meshes**: a shape made once and placed many times shares one mesh with all its copies, so thousands of copies build in a moment.
+- **Rebuilding only what changed**: a rebuild reuses the meshes, materials and objects of every shape that hasn't changed, also shapes made from functions. Editing one shape in a big scene builds only that shape again, and animations build each frame much faster.
+- Removing a build with many objects is much faster.
+
+### Convert to Blender
+- **Convert to Blender** in the panel copies the built scene into a collection of ordinary Blender objects, materials, camera, lights and world, to edit by hand. RayScript never rebuilds them.
+- **Apply CSG** makes each cut shape one mesh, or keeps the cuts as Boolean modifiers with the cutting shapes visible to move.
+- **Remesh Function Shapes** rebuilds isosurfaces, blobs and the like with quads.
+
+### Preferences
+- **Remove from File** takes everything RayScript made out of the open file: its builds, their materials, its workspace and its settings. Converted scenes stay.
+- **Uninstall** removes RayScript from Blender, from its own preferences.
+
+### Examples
+- **forest.py**: an island with hundreds of trees made from three shared shapes.
+
+### Next
+- 1.0.0: a gallery of examples, and a last pass over the panel, the manual and the error messages.
+
 ## 0.7.0
 
 Animation, POV-Ray's include files, and converted scenes much closer to POV-Ray.

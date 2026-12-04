@@ -9,7 +9,7 @@ import textwrap
 import bpy
 from bpy.props import BoolProperty, PointerProperty, StringProperty
 
-from . import builder, language, live, povpaths, render
+from . import builder, convert, language, live, povpaths, render
 
 WORKSPACE_NAME = "RayScript"
 MANUAL_URL = "https://github.com/StarflakeOne/rayscript/blob/main/MANUAL.md"
@@ -84,6 +84,98 @@ class RAYSCRIPT_OT_clear(bpy.types.Operator):
         settings = context.scene.rayscript
         settings.status = ""
         settings.error = ""
+        return {'FINISHED'}
+
+
+class RAYSCRIPT_OT_convert(bpy.types.Operator):
+    bl_idname = "rayscript.convert"
+    bl_label = "Convert to Blender"
+    bl_description = ("Copy the built scene into a collection of ordinary Blender objects to edit "
+                      "by hand. RayScript no longer rebuilds them; the scene file stays")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    apply_csg: BoolProperty(
+        name="Apply CSG", default=True,
+        description="Apply the cuts, so each shape is one mesh. Off: keep them as Boolean "
+                    "modifiers, with the cutting shapes in their own collection to move")
+    remesh: BoolProperty(
+        name="Remesh Function Shapes", default=False,
+        description="Rebuild isosurfaces, blobs and the other shapes from functions with "
+                    "quads, which are easier to edit")
+
+    def invoke(self, context, _event):
+        return context.window_manager.invoke_props_dialog(self, confirm_text="Convert")
+
+    def draw(self, _context):
+        col = self.layout.column()
+        col.prop(self, "apply_csg")
+        col.prop(self, "remesh")
+        col.label(text="Build on Save and Live Preview are turned off.", icon='INFO')
+
+    def execute(self, context):
+        try:
+            name = convert.to_blender(context, self.apply_csg, self.remesh)
+        except ValueError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        settings = context.scene.rayscript
+        settings.error = ""
+        settings.status = f"Converted to the collection {name}"
+        self.report({'INFO'}, f"Converted to the collection {name}")
+        return {'FINISHED'}
+
+
+class RAYSCRIPT_OT_remove_from_file(bpy.types.Operator):
+    bl_idname = "rayscript.remove_from_file"
+    bl_label = "Remove from File"
+    bl_description = ("Remove everything RayScript made from the open file: its builds, their "
+                      "materials, its workspace and its settings. Converted scenes stay")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Remove RayScript from this file?",
+            message="Built scenes, their materials and the RayScript workspace are removed. "
+                    "Scenes converted to Blender and your scene files stay.",
+            confirm_text="Remove")
+
+    def execute(self, context):
+        live.reset()
+        convert.remove_from_file(context, WORKSPACE_NAME)
+        self.report({'INFO'}, "RayScript removed from this file")
+        return {'FINISHED'}
+
+
+class RAYSCRIPT_OT_uninstall(bpy.types.Operator):
+    bl_idname = "rayscript.uninstall"
+    bl_label = "Uninstall"
+    bl_description = "Remove the RayScript add-on from Blender"
+    bl_options = {'REGISTER'}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Uninstall RayScript?",
+            message="RayScript is removed from Blender. Open files keep what it built "
+                    "until you use Remove from File first.",
+            confirm_text="Uninstall")
+
+    def execute(self, context):
+        package = __package__
+        parts = package.split(".")
+        prefs = context.preferences
+
+        def uninstall():
+            if len(parts) == 3 and parts[0] == "bl_ext":  # an extension
+                repos = list(prefs.extensions.repos)
+                index = next((i for i, r in enumerate(repos) if r.module == parts[1]), None)
+                if index is not None:
+                    bpy.ops.extensions.package_uninstall(repo_index=index, pkg_id=parts[2])
+            else:  # installed the old way, as an add-on
+                bpy.ops.preferences.addon_remove(module=package)
+            return None
+
+        # After this operator has finished, as the add-on's own code is removed.
+        bpy.app.timers.register(uninstall, first_interval=0.1)
         return {'FINISHED'}
 
 
@@ -372,6 +464,7 @@ class RAYSCRIPT_PT_main(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator(RAYSCRIPT_OT_render.bl_idname, icon='RENDER_STILL')
         row.operator(RAYSCRIPT_OT_copy_camera.bl_idname, icon='COPYDOWN')
+        layout.operator(RAYSCRIPT_OT_convert.bl_idname, icon='MESH_DATA')
         row = layout.row(align=True)
         row.operator(RAYSCRIPT_OT_workspace.bl_idname, icon='TEXT')
         row.operator(RAYSCRIPT_OT_manual.bl_idname, icon='HELP')
@@ -411,6 +504,10 @@ class RAYSCRIPT_AP_preferences(bpy.types.AddonPreferences):
             col.label(text=f"Found: {found[0]}" if found else
                       "No POV-Ray include folder found; its texture libraries are left out",
                       icon='CHECKMARK' if found else 'INFO')
+        self.layout.separator()
+        row = self.layout.row(align=True)
+        row.operator(RAYSCRIPT_OT_remove_from_file.bl_idname, icon='TRASH')
+        row.operator(RAYSCRIPT_OT_uninstall.bl_idname, icon='CANCEL')
 
 
 # ---------------------------------------------------------------------------
@@ -423,11 +520,14 @@ classes = (
     RAYSCRIPT_OT_build,
     RAYSCRIPT_OT_clear,
     RAYSCRIPT_OT_complete,
+    RAYSCRIPT_OT_convert,
     RAYSCRIPT_OT_copy_camera,
     RAYSCRIPT_OT_insert_completion,
     RAYSCRIPT_OT_manual,
+    RAYSCRIPT_OT_remove_from_file,
     RAYSCRIPT_OT_render,
     RAYSCRIPT_OT_save_text,
+    RAYSCRIPT_OT_uninstall,
     RAYSCRIPT_OT_workspace,
     RAYSCRIPT_PT_main,
 )

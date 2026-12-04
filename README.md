@@ -34,11 +34,14 @@ RayScript's panel is in the 3D Viewport's sidebar (**N**), on the **RayScript** 
 - The trash button removes everything the last build made.
 - **Render** renders the image and saves it: to `output` from the scene file's `render()`, or next to the scene file with the same name and `.png`. A scene with `animation()` renders every frame.
 - **Copy Camera** copies the camera's current position as a `camera()` line for the scene file. Place the camera with **Lock Camera to View** (sidebar › **View**) and paste the line into the scene, or the next build will move it back.
+- **Convert to Blender** copies the built scene into a collection of ordinary Blender objects to edit by hand, which RayScript no longer rebuilds. It can apply the CSG cuts (or keep them as modifiers with the cutting shapes to move) and remesh shapes from functions with quads.
 - **Manual** opens the manual in the web browser.
 - **Open Workspace** opens the **RayScript** workspace (made the first time): the scene file in the Text Editor on the left and the rendered camera view on the right.
 - **Build on Save**: rebuild when the scene file, or a file it includes, is saved, from Blender or from any other editor.
 - **Live Preview**: while you type in Blender's Text Editor, rebuild a quick preview each time you pause. Round shapes get half the segments and CSG uses Blender's faster Manifold solver where it can. Saving builds at full quality.
 - Below: how many objects were built and how long it took, or the error (file, line and message). A file with an error leaves the scene as it was.
+
+RayScript's preferences (Edit › Preferences › Add-ons › RayScript) have the POV-Ray include folder, **Remove from File** (takes everything RayScript made out of the open file; scenes converted to Blender stay) and **Uninstall**.
 
 ## In the Text Editor
 
@@ -52,11 +55,11 @@ For RayScript's scene files (the scene file and the files it includes):
 ## How the scene maps to Blender
 
 - **Coordinates**: POV-Ray's (y up, z into the screen) are turned into Blender's (z up), so the picture is the same as in POV-Ray.
-- **Shapes** become meshes; models are imported once and reused until their file changes. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block. Shapes from functions (isosurface, blob and the like) are sampled on a grid, 64 cells along the longest side unless the scene says otherwise.
+- **Shapes** become meshes; models are imported once and reused until their file changes. Equal shapes share one mesh, and a rebuild reuses the meshes, materials and objects of shapes that haven't changed, so only what changed is built again. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block. Shapes from functions (isosurface, blob and the like) are sampled on a grid, 64 cells along the longest side unless the scene says otherwise.
 - **CSG** becomes Boolean modifiers (Exact) on the first shape, with the others as cutters; `union` outside other CSG is a group of separate objects.
 - **Materials** become Principled BSDF materials; POV-Ray's patterns become shader nodes, and media become volumes.
 - **Camera, lights and background** become Blender's camera, lights and world; fog is a volume in the world.
 
 ## Examples
 
-The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py`, `math_sculptures.py`, `lava_lamp.py`, `orrery.py`, `pov/tower.pov`, `pov/functions.pov`, `pov/pendulum.pov` and `pov/library.pov`.
+The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py`, `math_sculptures.py`, `lava_lamp.py`, `orrery.py`, `forest.py`, `pov/tower.pov`, `pov/functions.pov`, `pov/pendulum.pov` and `pov/library.pov`.

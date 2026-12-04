@@ -532,15 +532,47 @@ def create_blender_material(spec):
     return mat
 
 
-class MaterialCache:
-    """One Blender material per distinct description during a build."""
+KEY = "rayscript_key"
+
+
+class _KeptMaterials:
+    """Materials made by earlier builds, by their description: an unchanged
+    material is used again instead of being built again."""
 
     def __init__(self):
-        self._made = {}
+        self.names = {}   # description -> material name
+        self.used = set()
+
+    def forget(self):
+        self.names.clear()
+        self.used.clear()
+
+    def start(self):
+        self.used = set()
+
+    def finish(self):
+        for spec in [s for s in self.names if s not in self.used]:
+            mat = bpy.data.materials.get(self.names.pop(spec))
+            if mat is not None and mat.users == 0:
+                bpy.data.materials.remove(mat)
+
+
+kept = _KeptMaterials()
+
+
+class MaterialCache:
+    """One Blender material per distinct description, kept between builds."""
 
     def get(self, spec):
-        mat = self._made.get(spec)
-        if mat is None:
+        try:
+            hash(spec)
+        except TypeError:  # a description RayScript can't compare: made each time
+            return create_blender_material(spec)
+        name = kept.names.get(spec)
+        mat = bpy.data.materials.get(name) if name else None
+        if mat is None or mat.get(KEY) != str(hash(spec)):
             mat = create_blender_material(spec)
-            self._made[spec] = mat
+            mat[KEY] = str(hash(spec))
+            kept.names[spec] = mat.name
+        kept.used.add(spec)
         return mat

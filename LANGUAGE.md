@@ -75,6 +75,17 @@ Models work like shapes: they take the keyword arguments below and can be used i
 
 Objects used with `blender_object` are still part of the .blend file and render as well. Hide them by turning off the eye and camera icons of their collection; RayScript still reads them.
 
+## Many copies
+
+Make a shape once and place copies with `.scale()`, `.rotate()` and `.translate()`: they share one mesh, so thousands of them are quick to build and render.
+
+```python
+tree = union(cylinder((0, 0, 0), (0, 1, 0), 0.1), cone((0, 0.8, 0), 0.6, (0, 2.5, 0), 0))
+r = seed(1)
+for i in range(1000):
+    tree.translate((rand(r) * 50, 0, rand(r) * 50))
+```
+
 ## Keyword arguments
 
 Every shape also takes these keyword arguments:

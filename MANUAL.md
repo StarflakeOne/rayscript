@@ -37,6 +37,7 @@ In Blender, press **N** over the 3D Viewport to open the sidebar and pick the **
 | **Build Scene** | Runs the file and rebuilds everything. The trash button removes what RayScript built |
 | **Render** | Renders the image and saves it: where the scene's `render()` says, or next to the scene file as `<name>.png`. An animation renders every frame |
 | **Copy Camera** | Copies the camera's position as a `camera()` line, ready to paste into the scene |
+| **Convert to Blender** | Copies the built scene into ordinary Blender objects to edit by hand (see below) |
 | **Open Workspace** | The scene file in the Text Editor on the left, the rendered camera view on the right |
 | **Manual** | Opens this manual |
 | **Build on Save** | Rebuild when the scene file, or a file it includes, is saved, from Blender or any other editor |
@@ -44,7 +45,7 @@ In Blender, press **N** over the 3D Viewport to open the sidebar and pick the **
 
 Below the buttons RayScript shows how many objects it built and how long it took, or the error.
 
-RayScript's preferences (Edit → Preferences → Add-ons → RayScript) have one setting: **POV-Ray Include Folder**, for POV-Ray's texture libraries (see chapter 7). Left empty, RayScript looks where POV-Ray is usually installed.
+RayScript's preferences (Edit → Preferences → Add-ons → RayScript) have the **POV-Ray Include Folder**, for POV-Ray's texture libraries (see chapter 7); left empty, RayScript looks where POV-Ray is usually installed. Below it, **Remove from File** takes everything RayScript made out of the open file (its builds, their materials, its workspace and settings; scenes converted to Blender stay), and **Uninstall** removes RayScript from Blender.
 
 ### Writing in Blender's Text Editor
 
@@ -74,6 +75,15 @@ render(1920, 1080, samples=256, output="renders/first.png")
 3. Press **Copy Camera** in the RayScript panel and paste the line over the scene's `camera()`.
 
 Without step 3, the next build puts the camera back where the scene file says.
+
+### Converting to Blender
+
+RayScript builds its shapes for rendering: each build replaces the last, CSG is made with hidden cutting shapes, and shapes from functions are fine triangles. To go on by hand in Blender, press **Convert to Blender**. The built scene is copied into a new collection named after the scene file, as ordinary Blender objects, materials, camera, lights and world, and RayScript's own build is removed. RayScript never touches the copy again; **Build on Save** and **Live Preview** are turned off, and the scene file stays, to build again any time.
+
+- **Apply CSG** (on): each cut shape becomes one mesh. Off: the cuts stay as Boolean modifiers, and the cutting shapes are in their own collection, shown as wires, to move.
+- **Remesh Function Shapes** (off): isosurfaces, blobs and the other shapes from functions are rebuilt with quads, which are easier to edit.
+
+An animation is converted as the frame on screen.
 
 ## 3. Blender in five minutes
 
@@ -249,6 +259,12 @@ And ready-made textures by the names of POV-Ray's `textures.inc`:
 
 `light`, `spotlight`, `area_light` and `sun`. Lights fade with distance as in reality unless you give `falloff="none"`, which makes them behave as POV-Ray's lights do. Shapes can be left out of shadows, the camera or reflections with `no_shadow`, `no_image` and `no_reflection`.
 
+### Many shapes
+
+A shape made once and placed many times, with `.scale()`, `.rotate()` and `.translate()`, shares one mesh with all its copies, so thousands of them build in a moment. Rebuilds reuse the meshes, materials and objects of everything that hasn't changed: editing one shape in a big scene builds only that shape again. The forest example has some 1,400 objects from 14 meshes, and rebuilds in a fraction of a second.
+
+![A forest of shared shapes](docs/images/example_forest.png)
+
 ### Animation
 
 `animation(96)` makes the scene an animation of 96 frames, and `clock` goes from 0 to 1 over them, as in POV-Ray. RayScript runs the scene file again for every frame, so anything can move, turn, grow or change colour with `clock`. `spline()` gives smooth paths: `path = spline([(0, (-3, 1, 0)), (0.5, (0, 2, 1)), (1, (3, 1, 0))], kind="natural")`, then `sphere(path(clock), 0.5)`.
@@ -281,6 +297,7 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | ![Tower](docs/images/example_tower.png) | **pov/tower.pov**: a POV-Ray file, converted by RayScript |
 | ![Functions](docs/images/example_functions.png) | **pov/functions.pov**: POV-Ray's isosurface, blob, julia_fractal and quartic, converted |
 | ![Orrery](docs/images/example_orrery.png) | **orrery.py**: an animation: planets circle a glowing sun, a comet and the camera follow splines |
+| ![Forest](docs/images/example_forest.png) | **forest.py**: an island of hundreds of trees from three shapes, sharing their meshes |
 | ![Pendulum](docs/images/example_pendulum.png) | **pov/pendulum.pov**: a pendulum wave, animated by POV-Ray's clock, with its pendulum.ini |
 | ![Library](docs/images/example_library.png) | **pov/library.pov**: POV-Ray's metals, golds, woods, stones and glass (needs POV-Ray's include folder) |
 
