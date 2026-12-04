@@ -13,8 +13,8 @@ def pawn(color):
     )
 
 
-focus = (0.6, 0.6, 1.2)
-camera(location=(-1.2, 1.2, -3.5), look_at=focus, angle=45, aperture=0.12, focal_point=focus)
+focus = (1.0, 0.6, 2.9)
+camera(location=(-1.4, 1.6, -4.2), look_at=focus, angle=45, aperture=0.12, focal_point=focus)
 render(1920, 1080, samples=256)
 area_light((-3, 5, -3), (0, 0, 2), power=1200, size=3)
 sky_sphere([(0, (0.95, 0.9, 0.85)), (1, (0.55, 0.65, 0.8))])
@@ -22,4 +22,4 @@ sky_sphere([(0, (0.95, 0.9, 0.85)), (1, (0.55, 0.65, 0.8))])
 plane((0, 1, 0), 0, material=matte(checker("#efe6d8", "#3b3027", size=0.8)))
 for i in range(8):
     shade = "#f2efe8" if i % 2 else "#2b2622"
-    pawn(shade).translate((-0.6 + i * 0.6, 0, -1.2 + i * 1.2 + 0.2 * rand(r)))
+    pawn(shade).translate((-0.2 + i * 0.6, 0, 0.4 + i * 1.2 + 0.2 * rand(r)))

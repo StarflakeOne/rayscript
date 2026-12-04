@@ -25,6 +25,23 @@ def _to_bmesh(bm, verts, faces):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 
 
+def add_arrays(bm, verts, faces):
+    """Add a mesh given as arrays of POV-space points and faces (from implicit.py)."""
+    if len(faces) == 0:
+        raise ValueError("the surface is empty: nothing is inside it within its container")
+    mesh = bpy.data.meshes.new("RayScript surface")
+    try:
+        mesh.from_pydata([tuple(to_blender(v)) for v in verts], [],
+                         [tuple(int(i) for i in f) for f in faces])
+        bm.from_mesh(mesh)
+    finally:
+        bpy.data.meshes.remove(mesh)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    for f in bm.faces:
+        f.smooth = True
+
+
 def _smooth(bm, angle=40.0):
     """Smooth faces, except where neighbouring faces meet at a sharp angle."""
     limit = math.radians(angle)

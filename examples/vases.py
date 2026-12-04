@@ -1,6 +1,6 @@
 # Vases: lathe and sor make turned shapes from a profile of (radius, height) points.
 
-camera(location=(0, 3, -8), look_at=(0, 1.4, 0), angle=45)
+camera(location=(0, 3.4, -9.5), look_at=(0, 1.3, 0), angle=45)
 render(1920, 1080, samples=256)
 area_light((-4, 7, -5), (0, 1, 0), power=2000, size=4)
 light((5, 3, -3), power=300, size=0.5)
@@ -11,7 +11,7 @@ plane((0, 0, -1), -6, material=matte(Wheat))
 # A smooth glass vase: sor runs a curve through the points
 sor([(0.0, -0.2), (0.6, 0.0), (0.9, 0.6), (0.55, 1.6), (0.35, 2.2), (0.5, 2.7), (0.6, 2.9)],
     material=glass((0.75, 0.9, 1.0), fade_distance=1.5, fade_color=(0.2, 0.5, 0.8)),
-    translate=(-2.2, 0, 0))
+    translate=(-2.5, 0, 0))
 
 # A turned wooden bowl: a lathe with straight segments, hollowed with CSG
 difference(
@@ -29,5 +29,5 @@ union(
                  spline="cubic"),
     material=texture(Copper, normal=dents(0.3, scale=0.05), finish=finish(metallic=1,
                                                                          roughness=0.2)),
-    translate=(2.3, 0, 0),
+    translate=(2.4, 0, 0),
 )

@@ -22,11 +22,11 @@ difference(
     box((-1, 1.25, -1), (1, 2, 1)),
     material=texture(Copper, normal=dents(0.6, scale=0.08),
                      finish=finish(metallic=1, roughness=0.3)),
-    translate=(0, -0.42, 0),
+    translate=(0, 0.2, 0),  # the outer sphere's bottom rests on the table top
 )
 
 # An orange in the bowl
-sphere((0.1, 0.75, 0.05), 0.3,
+sphere((0.1, 0.92, 0.05), 0.3,
        material=texture(Orange, normal=bumps(0.4, scale=0.02), finish=finish(roughness=0.4)))
 
 # Tinted glass bottle: a merged body and neck, tinted more where the glass is thick

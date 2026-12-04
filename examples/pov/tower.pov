@@ -5,8 +5,8 @@
 #include "textures.inc"
 
 camera {
-  location <6, 5, -9>
-  look_at <0, 2, 0>
+  location <7, 6, -11>
+  look_at <0, 2.3, 0>
   angle 50
 }
 
@@ -39,10 +39,10 @@ plane { y, 0 pigment { checker color White color Gray40 } }
 
 // A gold sphere on top, hollowed out with CSG
 difference {
-  sphere { <0, 4.6, 0>, 0.8 }
-  sphere { <0, 4.6, 0>, 0.7 }
-  cylinder { <0, 4.6, -2>, <0, 4.6, 2>, 0.35 }
-  cylinder { <-2, 4.6, 0>, <2, 4.6, 0>, 0.35 }
+  sphere { <0, 4.85, 0>, 0.8 }
+  sphere { <0, 4.85, 0>, 0.7 }
+  cylinder { <0, 4.85, -2>, <0, 4.85, 2>, 0.35 }
+  cylinder { <-2, 4.85, 0>, <2, 4.85, 0>, 0.35 }
   texture { Gold_Metal }
 }
 

@@ -15,4 +15,4 @@ sphere_sweep([(-0.8, 0.3, 0, 0.15), (-0.4, 1.2, 0.3, 0.2), (0.4, 0.4, -0.3, 0.25
 disc((0, 0.02, 0), y, 0.8, 0.3, material=look, translate=(-2.5, 0, -1.5))
 polygon((0, 0, 0), (0.8, 1.4, 0), (1.6, 0, 0), material=look, translate=(-0.8, 0, -1.5))
 height_field(lambda x, z: 0.5 + 0.5 * sin(6 * x) * cos(6 * z), material=look, scale=(1.6, 0.6, 1.6), translate=(1.7, 0.01, -2.3))
-text("Text", thickness=0.25, material=look, scale=0.8, translate=(4.2, 0, -1.5))
+text("Text", thickness=0.25, material=look, scale=0.8, translate=(3.8, 0, -1.6))

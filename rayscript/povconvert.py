@@ -24,13 +24,12 @@ STANDARD_INCLUDES = {
     "textures.inc", "transforms.inc", "woodmaps.inc", "woods.inc", "colors.inc",
 }
 
-SHAPES = {"box", "cone", "cylinder", "disc", "height_field", "lathe", "mesh", "mesh2",
-          "plane", "polygon", "prism", "smooth_triangle", "sor", "sphere", "sphere_sweep",
-          "superellipsoid", "text", "torus", "triangle"}
+SHAPES = {"bicubic_patch", "blob", "box", "cone", "cubic", "cylinder", "disc", "height_field",
+          "isosurface", "julia_fractal", "lathe", "mesh", "mesh2", "parametric", "plane",
+          "poly", "polygon", "polynomial", "prism", "quadric", "quartic", "smooth_triangle",
+          "sor", "sphere", "sphere_sweep", "superellipsoid", "text", "torus", "triangle"}
 CSG = {"difference", "intersection", "merge", "union"}
-UNSUPPORTED_SHAPES = {"bicubic_patch", "blob", "cubic", "isosurface", "julia_fractal",
-                      "lemon", "ovus", "parametric", "poly", "polynomial", "quadric",
-                      "quartic", "torus_knot"}
+UNSUPPORTED_SHAPES = {"lemon", "ovus", "torus_knot"}
 PATTERNS = {"agate", "bozo", "brick", "bumps", "checker", "crackle", "cylindrical", "dents",
             "gradient", "granite", "image_map", "leopard", "marble", "onion", "radial",
             "ripples", "spherical", "spotted", "waves", "wood", "wrinkles"}
@@ -157,6 +156,7 @@ class Converter:
         self.include_resolver = include_resolver or (lambda name: None)
         self.includes = []        # (pov include path, converted .py name)
         self.unsupported = 0
+        self.fn_params = []       # variables of the function being converted
 
     # -- token helpers --------------------------------------------------------
 
@@ -290,7 +290,8 @@ class Converter:
                     "not", "True", "False", "None", "pass", "int", "float", "str", "len",
                     "sum", "tuple", "range", "globals", "ord", "chr", "abs", "min", "max",
                     "round", "pow", "c", "_"}
-        return sorted(n for n in used - declared - known - keywords if not n.startswith("__"))
+        return sorted(n for n in used - declared - known - keywords
+                      if not n.startswith("__") and not keyword.iskeyword(n))
 
     def statements(self, stop):
         start = len(self.lines)
@@ -476,7 +477,10 @@ class Converter:
             return rgb
         if v == "array":
             return self.array()
-        if v in ("camera", "light_source", "transform", "spline", "function", "density",
+        if v == "function":
+            self.next()
+            return self.function()
+        if v in ("camera", "light_source", "transform", "spline", "density",
                  "color_map", "colour_map", "pigment_map", "normal_map", "slope_map",
                  "texture_map", "density_map", "fog", "rainbow", "sky_sphere"):
             self.next()
@@ -485,6 +489,30 @@ class Converter:
             self.note(f"#declare of {v}", t.line)
             return "None"
         return self.expression()
+
+    def function(self, params=("x", "y", "z")):
+        """POV-Ray's function { ... } (after the word function) as a Python lambda."""
+        if self.at("("):
+            self.expect("(")
+            params = []
+            while not self.at(")"):
+                params.append(self.next().value)
+                self.accept(",")
+            self.expect(")")
+        self.expect("{")
+        if self.at("pattern", "pigment"):
+            self.next()
+            self.skip_block()
+            self.expect("}")
+            self.note("a function made from a pattern", self.peek().line)
+            return "lambda *a: 0.0"
+        self.fn_params.append(set(params))
+        try:
+            body = self.expression()
+        finally:
+            self.fn_params.pop()
+        self.expect("}")
+        return f"lambda {', '.join(py_name(p) for p in params)}: {body}"
 
     def array(self):
         self.expect("array")
@@ -722,6 +750,8 @@ class Converter:
                 index.append(f"[int({self.expression()})]")
                 self.expect("]")
             return py_name(name) + "".join(index)
+        if self.fn_params and name in self.fn_params[-1]:
+            return py_name(name)  # a function's own variable, such as x or u
         if name in CONSTANTS:
             return CONSTANTS[name]
         return py_name(name)
@@ -921,7 +951,15 @@ class Converter:
                 self.next()
             if v == "inverse":
                 flags.append("inverse")
-        elif v in ("bounded_by", "photons", "radiosity", "interior_texture", "uv_vectors"):
+        elif v in ("bounded_by", "photons", "radiosity", "interior_texture", "uv_vectors") or (
+                kind == "parametric" and v in ("contained_by", "precompute", "max_gradient",
+                                               "accuracy")):
+            if v in ("precompute", "max_gradient", "accuracy"):
+                self.next()
+                self.expression()
+                while self.accept(","):
+                    self.expression()
+                return True
             self.next()
             self.skip_block()
         elif v == "clipped_by":
@@ -1057,6 +1095,76 @@ class Converter:
             thickness = e(); self.accept(",")
             e()  # offset
             return f"text({string}, thickness={thickness}, font={font})"
+        if kind == "isosurface":
+            return self.isosurface()
+        if kind == "parametric":
+            fns = []
+            while self.accept("function"):
+                fns.append(self.function(("u", "v")))
+                self.accept(",")
+            a = e(); self.accept(","); b = e()
+            return f"parametric({', '.join(fns)}, ({a}[0], {b}[0]), ({a}[1], {b}[1]))"
+        if kind == "blob":
+            return self.blob()
+        if kind == "julia_fractal":
+            c = e()
+            n = "8"
+            while self.at("quaternion", "hypercomplex", "sqr", "cube", "exp", "reciprocal",
+                          "sin", "asin", "sinh", "asinh", "cos", "acos", "cosh", "acosh",
+                          "tan", "atan", "tanh", "atanh", "ln", "pwr", "max_iteration",
+                          "precision", "slice", "distance_estimator"):
+                w = self.next().value
+                if w == "max_iteration":
+                    n = e()
+                elif w == "precision":
+                    e()
+                elif w == "slice":
+                    e(); self.accept(","); e()
+                elif w == "pwr":
+                    self.expect("("); e(); self.accept(","); e(); self.expect(")")
+                elif w not in ("quaternion", "sqr"):
+                    self.note(f"julia_fractal {w}", line)
+            return f"julia_fractal({c}, max_iteration={n})"
+        if kind in ("poly", "cubic", "quartic"):
+            order = {"cubic": "3", "quartic": "4"}.get(kind)
+            if order is None:
+                order = e(); self.accept(",")
+            coeffs = e()
+            return f"poly({order}, {coeffs})"
+        if kind == "polynomial":
+            order = int(float(e())); self.accept(",")
+            from .implicit import poly_terms
+            terms = poly_terms(order)
+            coeffs = ["0"] * len(terms)
+            while self.accept("xyz"):
+                self.expect("(")
+                ijk = []
+                while not self.at(")"):
+                    ijk.append(int(float(self.next().value)))
+                    self.accept(",")
+                self.expect(")")
+                self.expect(":")
+                coeffs[terms.index(tuple(ijk))] = e()
+                self.accept(",")
+            return f"poly({order}, [{', '.join(coeffs)}])"
+        if kind == "quadric":
+            a = e(); self.accept(","); b = e(); self.accept(","); c = e(); self.accept(",")
+            j = e()
+            return (f"isosurface(lambda x, y, z: ({a})[0] * x * x + ({a})[1] * y * y + "
+                    f"({a})[2] * z * z + ({b})[0] * x * y + ({b})[1] * x * z + "
+                    f"({b})[2] * y * z + ({c})[0] * x + ({c})[1] * y + ({c})[2] * z + {j}, "
+                    f"contained_by=box(-10, 10))")
+        if kind == "bicubic_patch":
+            pts = []
+            while not self.at("<") and self.peek().kind != "eof":
+                w = self.next().value
+                if w in ("type", "flatness", "u_steps", "v_steps"):
+                    e()
+                self.accept(",")
+            pts.append(e())
+            while self.more():
+                pts.append(e())
+            return f"bicubic_patch([{', '.join(pts)}])"
         if kind == "mesh":
             return self.mesh_triangles()
         if kind == "mesh2":
@@ -1074,6 +1182,78 @@ class Converter:
                 return None
             return self.expression()
         raise PovError(f"unknown object {kind}", line)
+
+    def isosurface(self):
+        fn, args = "lambda x, y, z: 0", []
+        while not self.at("}") and self.peek().kind != "eof":
+            if self.inline_directive():
+                continue
+            t = self.peek()
+            v = t.value
+            if v == "function":
+                self.next()
+                fn = self.function()
+            elif v == "contained_by":
+                self.next()
+                self.expect("{")
+                inner = self.next().value
+                self.expect("{")
+                box = inner == "box"
+                a = self.item(); self.accept(","); b = self.item()
+                self.expect("}")
+                self.expect("}")
+                args.append(f"contained_by={'box' if box else 'sphere'}({a}, {b})")
+            elif v == "threshold":
+                self.next()
+                args.append(f"threshold={self.expression()}")
+            elif v in ("accuracy", "max_gradient", "max_trace", "evaluate"):
+                self.next()
+                self.expression()
+                if v == "evaluate":
+                    self.accept(","); self.expression(); self.accept(","); self.expression()
+            elif v in ("open", "all_intersections"):
+                self.next()
+            else:
+                break
+        return f"isosurface({', '.join([fn] + args)})"
+
+    def blob(self):
+        parts, threshold = [], None
+        while not self.at("}") and self.peek().kind != "eof":
+            if self.inline_directive():
+                continue
+            v = self.peek().value
+            if v == "threshold":
+                self.next()
+                threshold = self.expression()
+            elif v in ("sphere", "cylinder"):
+                self.next()
+                self.expect("{")
+                a = self.item(); self.accept(",")
+                if v == "cylinder":
+                    b = self.item(); self.accept(",")
+                r = self.item(); self.accept(",")
+                self.accept("strength")
+                st = self.item()
+                while not self.accept("}"):  # textures and moves of a part: left out
+                    self.next()
+                    self.skip_block()
+                parts.append(f"blob_sphere({a}, {r}, {st})" if v == "sphere"
+                             else f"blob_cylinder({a}, {b}, {r}, {st})")
+            elif v == "component":
+                self.next()
+                st = self.item(); self.accept(",")
+                r = self.item(); self.accept(",")
+                c = self.item()
+                parts.append(f"blob_sphere({c}, {r}, {st})")
+            elif v in ("sturm", "hierarchy"):
+                self.next()
+                if self.at("on", "off", "true", "false"):
+                    self.next()
+            else:
+                break
+        args = parts + ([f"threshold={threshold}"] if threshold else [])
+        return f"blob({', '.join(args)})"
 
     def to_3d(self, p):
         """POV-Ray's polygon takes 2D points in the x-y plane, too."""

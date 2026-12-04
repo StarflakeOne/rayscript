@@ -2,6 +2,8 @@
 
 import math
 
+import numpy as np
+
 from mathutils import Matrix, Vector
 
 
@@ -24,6 +26,10 @@ def frange(start, end, step=1):
 
 def select(a, b, c, d=None):
     """b if a < 0, otherwise c (with d: c if a == 0, d if a > 0)."""
+    if isinstance(a, np.ndarray):
+        if d is None:
+            return np.where(a < 0, b, c)
+        return np.where(a < 0, b, np.where(a == 0, c, d))
     if d is None:
         return b if a < 0 else c
     return b if a < 0 else (c if a == 0 else d)
@@ -88,8 +94,20 @@ class Missing:
         return f"<missing {self.name}>"
 
 
+def ln(value):
+    return np.log(value) if isinstance(value, np.ndarray) else math.log(value)
+
+
+def mod(a, b):
+    """The remainder of a / b with the sign of a, as POV-Ray's mod."""
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return np.fmod(a, b)
+    return math.fmod(a, b)
+
+
 FUNCTIONS = {
-    "Missing": Missing, "clock": 0.0, "color_parts": color_parts, "frange": frange, "ln": math.log, "mod": math.fmod, "select": select,
+    "Missing": Missing, "clock": 0.0, "color_parts": color_parts, "frange": frange,
+    "ln": ln, "mod": mod, "select": select,
     "vaxis_rotate": vaxis_rotate, "vcross": vcross, "vdot": vdot, "vlength": vlength,
     "vnormalize": vnormalize, "vrotate": vrotate,
 }

@@ -40,6 +40,28 @@ ball.translate((2, 0, 0))         # a moved copy, in the scene
 
 `spline` is `"linear"`, `"quadratic"`, `"cubic"` or `"bezier"` (groups of 4 points), as in POV-Ray; `sphere_sweep` also takes `"b_spline"`. For `cubic`, the first and last points only shape the curve.
 
+### Shapes from functions
+
+| Shape | |
+|---|---|
+| `isosurface(function, contained_by=None, threshold=0)` | The surface where `function(x, y, z)` equals `threshold`; inside is where it is below. `contained_by` is a `box()` or `sphere()` (default the box from -1 to 1) |
+| `blob(part, part, ..., threshold=0.6)` | Parts that melt together. Parts are `blob_sphere(center, radius, strength=1)` and `blob_cylinder(base, cap, radius, strength=1)`; a negative strength pulls in |
+| `julia_fractal(c, max_iteration=8, slice_w=0)` | A 3D slice of a quaternion Julia set for the four numbers `c`, inside the box from -2 to 2 |
+| `poly(order, coefficients, contained_by=None)` | A polynomial surface with POV-Ray's coefficients (10 for order 2, 20 for order 3, 35 for order 4, in POV-Ray's order); inside is where it is below 0. Default container: the box from -2 to 2 |
+| `parametric(fx, fy, fz, u_range=(0, 1), v_range=(0, 1))` | The points `(fx(u, v), fy(u, v), fz(u, v))` for u and v in their ranges |
+| `bicubic_patch(points)` | A curved patch shaped by 16 control points, 4 rows of 4 |
+
+Each takes `resolution`: grid cells along the longest side (default 64; the live preview uses half). Higher is smoother and slower. Functions are ordinary Python: a `lambda` or a `def`.
+
+POV-Ray's built-in functions for isosurfaces are there: `f_sphere(x, y, z, radius)`, `f_torus(x, y, z, major, minor)`, `f_rounded_box(x, y, z, radius, sx, sy, sz)` and `f_noise3d(x, y, z)` (noise from 0 to 1). `sin`, `cos`, `sqrt`, `abs`, `select`, `mod` and the rest work on whole grids at once, so isosurfaces build fast.
+
+```python
+isosurface(lambda x, y, z: f_sphere(x, y, z, 0.8) + 0.25 * f_noise3d(4 * x, 4 * y, 4 * z),
+           threshold=0.1, contained_by=box(-1.2, 1.2), material=plastic(Orange))
+```
+
+### shapes.inc
+
 POV-Ray's `shapes.inc` shapes are there too: `Cube`, `Sphere`, `Disk_X/Y/Z`, `Cylinder_X/Y/Z`, `Cone_X/Y/Z`, `Paraboloid_X/Y/Z`, `Hyperboloid_X/Y/Z` and `Plane_XY/XZ/YZ`. The infinite ones reach 1000 units, so they work in CSG as in POV-Ray.
 
 ## Models

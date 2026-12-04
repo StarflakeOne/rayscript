@@ -134,7 +134,7 @@ difference(
     cylinder((-1, 0.6, 0), (1, 0.6, 0), 0.35),
     material=plastic("#2f7dd1"),
     rotate=(0, 30, 0),
-    translate=(-2.2, 0, 0.5),
+    translate=(-2.6, 0, 0.5),
 )
 ```
 
@@ -145,7 +145,7 @@ difference(
 ```python
 for i in range(12):
     a = 2 * pi * i / 12
-    sphere((1.8 * cos(a), 0.25, 1.8 * sin(a)), 0.25, material=glass())
+    sphere((1.4 * cos(a), 0.25, 1.4 * sin(a)), 0.25, material=glass())
 ```
 
 ![Step 5](docs/images/tutorial_5.png)
@@ -189,6 +189,12 @@ for x in range(5):
 `lathe`, `sor`, `prism`, `superellipsoid`, `sphere_sweep`, `disc`, `polygon`, `height_field` and `text`, as in POV-Ray. `mesh2` builds a mesh from points and faces.
 
 ![More shapes](docs/images/more_shapes.png)
+
+### Shapes from functions
+
+`isosurface`, `blob`, `julia_fractal`, `poly`, `parametric` and `bicubic_patch`: surfaces described by maths, as in POV-Ray. An isosurface is any function you write in Python; RayScript samples it on a grid and builds a mesh, so `resolution` trades detail for speed. Back row: a noisy isosurface, a blob and a Julia fractal. Front row: a quartic poly, a parametric torus and a bicubic patch.
+
+![Shapes from functions](docs/images/function_shapes.png)
 
 ### CSG
 
@@ -260,7 +266,10 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | ![Lettering](docs/images/example_lettering.png) | **lettering.py**: 3D text and a prism star |
 | ![Knot](docs/images/example_knot.png) | **knot.py**: a trefoil knot as one sphere_sweep, on superellipsoid tiles |
 | ![Landscape](docs/images/example_landscape.png) | **landscape.py**: a height_field from a function, with water and sky |
+| ![Math sculptures](docs/images/example_math_sculptures.png) | **math_sculptures.py**: an isosurface, a Julia fractal and a parametric spiral on marble plinths |
+| ![Lava lamp](docs/images/example_lava_lamp.png) | **lava_lamp.py**: glowing blobs in a lava lamp, rendered upright |
 | ![Tower](docs/images/example_tower.png) | **pov/tower.pov**: a POV-Ray file, converted by RayScript |
+| ![Functions](docs/images/example_functions.png) | **pov/functions.pov**: POV-Ray's isosurface, blob, julia_fractal and quartic, converted |
 
 ## 7. For POV-Ray users
 
@@ -273,7 +282,7 @@ The converter keeps the scene's structure: `#declare` becomes a variable, `#macr
 What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from POV-Ray include files that RayScript doesn't have are listed at the top of the converted file and left out of the scene. Things to know:
 
 - `colors.inc`, `textures.inc` and `shapes.inc` are built in. Other standard include files (`metals.inc`, `woods.inc`...) aren't yet.
-- `blob`, `isosurface`, `parametric`, `julia_fractal`, `poly` and `bicubic_patch` come in 0.6.0.
+- `isosurface`, `parametric` (with `function { }` and POV-Ray's `f_sphere`, `f_torus`, `f_rounded_box` and `f_noise3d`), `blob`, `julia_fractal`, `poly`, `cubic`, `quartic`, `quadric` and `bicubic_patch` are converted. `lemon`, `ovus` and `torus_knot` aren't yet.
 - `inverse` works on planes and inside `intersection` (where it cuts); `clipped_by`, `matrix` and `warp` don't yet.
 - `#if` inside a block (a camera, a texture...) uses its first branch.
 - Patterns RayScript doesn't have yet use a similar one, with a comment.

@@ -1,5 +1,33 @@
 # Release Notes
 
+## 0.6.0
+
+Shapes from functions, and every example and manual picture checked and redone.
+
+### Shapes
+- **isosurface**: the surface of any function you write, inside a box or sphere, with a threshold.
+- **blob**: spheres and cylinders that melt together, with negative strength to pull in.
+- **julia_fractal**: a 3D slice of a quaternion Julia set.
+- **poly**: polynomial surfaces of order 2 to 4 with POV-Ray's coefficients.
+- **parametric**: a surface from three functions of u and v.
+- **bicubic_patch**: a curved patch from 16 control points.
+- Each takes **resolution**; the live preview builds them at half.
+
+### Language
+- POV-Ray's **f_sphere**, **f_torus**, **f_rounded_box** and **f_noise3d** for isosurfaces.
+- Maths functions work on whole grids at once, so isosurfaces build fast.
+
+### POV-Ray files
+- The converter handles **isosurface**, **parametric**, **function { }**, **blob**, **julia_fractal**, **poly**, **cubic**, **quartic**, **quadric** and **bicubic_patch**.
+
+### Examples and manual
+- Every example and manual scene checked: nothing cut off by the frame, and no shapes running into each other unless meant to. Cameras and positions adjusted, and all pictures rendered again.
+- New examples: **math_sculptures.py**, **lava_lamp.py** and **pov/functions.pov**.
+- New manual picture of the shapes from functions.
+
+### Next
+- Animation: clock, frame number, splines for paths and rendering animations (0.7.0).
+
 ## 0.5.0
 
 The POV-Ray converter, and POV-Ray's other shapes.

@@ -20,6 +20,7 @@ WORLD_NAME = "RayScript World"
 LOOK_DISTANCE = "rayscript_look_distance"
 EMIT_NAME = "__rayscript_emit__"
 PREVIEW_MIN_SEGMENTS = 12
+IMPLICIT_RESOLUTION = 64
 
 
 class SceneError(Exception):
@@ -256,6 +257,10 @@ class _Realizer:
                 forms.build_height_field(bm, p["source"], max(res, 2), p["water_level"])
             elif shape.kind == "text":
                 forms.build_text(bm, p["string"], p["font"], p["thickness"], self.scene)
+            elif "build" in p:  # surfaces from functions
+                res = p["resolution"] or IMPLICIT_RESOLUTION
+                verts, faces = p["build"](max(res // 2, 16) if self.preview else res)
+                forms.add_arrays(bm, verts, faces)
             else:
                 raise ValueError(f"unknown shape {shape.kind}")
             mesh = bpy.data.meshes.new(name)

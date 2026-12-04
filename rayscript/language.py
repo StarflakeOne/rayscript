@@ -15,7 +15,8 @@ import random
 import bpy
 from mathutils import Matrix, Vector
 
-from . import colors_inc, materials, patterns, povfuncs, sources, splines, textures_inc
+from . import (colors_inc, implicit, materials, patterns, povfuncs, sources, splines,
+               textures_inc)
 
 MESH_FILE_TYPES = (".glb", ".gltf", ".obj", ".ply", ".stl")
 SOURCE_OBJECT_TYPES = {'CURVE', 'FONT', 'MESH', 'META', 'SURFACE'}
@@ -439,6 +440,143 @@ def text(string, *, thickness=0.2, font=None, material=None, name=None,
                    (no_shadow, no_image, no_reflection))
 
 
+# ---------------------------------------------------------------------------
+# Surfaces from functions (meshed when the scene is built)
+# ---------------------------------------------------------------------------
+
+def _container(contained_by):
+    """(low, high, sphere) from a box() or sphere() as POV-Ray's contained_by."""
+    if contained_by is None:
+        return (-1, -1, -1), (1, 1, 1), None
+    if not isinstance(contained_by, Shape) or contained_by.kind not in ("box", "sphere") \
+            or contained_by.matrix != Matrix.Identity(4):
+        raise ValueError("contained_by must be a box() or sphere() without transformations")
+    p = contained_by.params
+    if contained_by.kind == "box":
+        a, b = p["corner1"], p["corner2"]
+        return tuple(min(a[i], b[i]) for i in range(3)), tuple(max(a[i], b[i]) for i in range(3)), None
+    c, r = p["center"], p["radius"]
+    return tuple(c[i] - r for i in range(3)), tuple(c[i] + r for i in range(3)), (tuple(c), r)
+
+
+def _resolution(value):
+    if value is None:
+        return None
+    value = int(value)
+    if value < 8:
+        raise ValueError("resolution must be at least 8")
+    return value
+
+
+def _implicit(kind, build, resolution, material, name, scale, rotate, translate, flags):
+    s = Shape(kind, {"build": build, "resolution": _resolution(resolution)})
+    return _finish(s, material, name, scale, rotate, translate, flags)
+
+
+def isosurface(function, *, contained_by=None, threshold=0.0, resolution=None, material=None,
+               name=None, scale=None, rotate=None, translate=None,
+               no_shadow=False, no_image=False, no_reflection=False):
+    """The surface where function(x, y, z) equals threshold, inside where it is
+    below, within contained_by (a box or sphere; default the box from -1 to 1).
+    resolution: grid cells along the longest side (default 64)."""
+    if not callable(function):
+        raise ValueError("isosurface needs a function f(x, y, z)")
+    low, high, sphere_ = _container(contained_by)
+    t = float(threshold)
+    build = lambda res: implicit.isosurface(function, t, low, high, res, sphere_)  # noqa: E731
+    return _implicit("isosurface", build, resolution, material, name, scale, rotate, translate,
+                     (no_shadow, no_image, no_reflection))
+
+
+def blob_sphere(center, radius, strength=1.0):
+    """A part of a blob(): a sphere of influence."""
+    return ("sphere", tuple(vec3(center, "center")), None, _positive(radius, "radius"),
+            float(strength))
+
+
+def blob_cylinder(base, cap, radius, strength=1.0):
+    """A part of a blob(): a cylinder of influence with round ends."""
+    a, b = tuple(vec3(base, "base")), tuple(vec3(cap, "cap"))
+    if a == b:
+        raise ValueError("base and cap must differ")
+    return ("cylinder", a, b, _positive(radius, "radius"), float(strength))
+
+
+def blob(*components, threshold=0.6, resolution=None, material=None, name=None, scale=None,
+         rotate=None, translate=None, no_shadow=False, no_image=False, no_reflection=False):
+    """Parts that melt together, as POV-Ray's blob. Give blob_sphere() and
+    blob_cylinder() parts (or lists of them); a negative strength pulls in."""
+    parts = []
+    for c in components:
+        parts.extend(c if isinstance(c, list) else [c])
+    if not parts:
+        raise ValueError("blob needs at least one blob_sphere() or blob_cylinder()")
+    t = float(threshold)
+    build = lambda res: implicit.blob(parts, t, res)  # noqa: E731
+    return _implicit("blob", build, resolution, material, name, scale, rotate, translate,
+                     (no_shadow, no_image, no_reflection))
+
+
+def julia_fractal(c, *, max_iteration=8, slice_w=0.0, resolution=None, material=None,
+                  name=None, scale=None, rotate=None, translate=None,
+                  no_shadow=False, no_image=False, no_reflection=False):
+    """A 3D slice of a quaternion Julia set for the 4-number c, as POV-Ray's
+    julia_fractal. It fits in the box from -2 to 2."""
+    try:
+        cq = tuple(float(v) for v in c)
+    except TypeError:
+        raise ValueError("julia_fractal needs c as 4 numbers") from None
+    if len(cq) != 4:
+        raise ValueError("julia_fractal needs c as 4 numbers")
+    n = max(int(max_iteration), 1)
+    w = float(slice_w)
+    build = lambda res: implicit.julia(cq, n, res, w)  # noqa: E731
+    return _implicit("julia_fractal", build, resolution, material, name, scale, rotate,
+                     translate, (no_shadow, no_image, no_reflection))
+
+
+def poly(order, coefficients, *, contained_by=None, resolution=None, material=None, name=None,
+         scale=None, rotate=None, translate=None,
+         no_shadow=False, no_image=False, no_reflection=False):
+    """A polynomial surface with POV-Ray's coefficients for poly (cubic: order 3,
+    quartic: order 4). Inside is where it is below 0."""
+    order = int(order)
+    terms = implicit.poly_terms(order)
+    coeffs = [float(c) for c in coefficients]
+    if len(coeffs) != len(terms):
+        raise ValueError(f"poly of order {order} needs {len(terms)} coefficients, got {len(coeffs)}")
+    return isosurface(implicit.polynomial_function(dict(zip(terms, coeffs))),
+                      contained_by=contained_by or box((-2, -2, -2), (2, 2, 2)),
+                      resolution=resolution, material=material, name=name or "poly",
+                      scale=scale, rotate=rotate, translate=translate, no_shadow=no_shadow,
+                      no_image=no_image, no_reflection=no_reflection)
+
+
+def parametric(fx, fy, fz, u_range=(0, 1), v_range=(0, 1), *, resolution=None, material=None,
+               name=None, scale=None, rotate=None, translate=None,
+               no_shadow=False, no_image=False, no_reflection=False):
+    """A surface whose points are (fx(u, v), fy(u, v), fz(u, v)) for u and v in their ranges."""
+    if not all(callable(f) for f in (fx, fy, fz)):
+        raise ValueError("parametric needs three functions of u and v")
+    ur = tuple(float(c) for c in u_range)
+    vr = tuple(float(c) for c in v_range)
+    build = lambda res: implicit.parametric(fx, fy, fz, ur, vr, res)  # noqa: E731
+    return _implicit("parametric", build, resolution, material, name, scale, rotate, translate,
+                     (no_shadow, no_image, no_reflection))
+
+
+def bicubic_patch(points, *, resolution=None, material=None, name=None, scale=None,
+                  rotate=None, translate=None,
+                  no_shadow=False, no_image=False, no_reflection=False):
+    """A curved patch shaped by 16 control points (4 rows of 4), as POV-Ray's bicubic_patch."""
+    pts = [tuple(vec3(p, "point")) for p in points]
+    if len(pts) != 16:
+        raise ValueError("bicubic_patch needs 16 points")
+    build = lambda res: implicit.bicubic(pts, max(res // 4, 4))  # noqa: E731
+    return _implicit("bicubic_patch", build, resolution, material, name, scale, rotate,
+                     translate, (no_shadow, no_image, no_reflection))
+
+
 def mesh(path, *, material=None, name=None, scale=None, rotate=None, translate=None,
          no_shadow=False, no_image=False, no_reflection=False):
     """A model from a file (glTF, OBJ, PLY, STL), path relative to the scene file.
@@ -797,9 +935,12 @@ def namespace():
     """Names available in a scene file (Python built-ins are there as well)."""
     ns = {
         # Shapes and CSG
-        "blender_object": blender_object, "box": box, "cone": cone,
+        "bicubic_patch": bicubic_patch, "blender_object": blender_object, "blob": blob,
+        "blob_cylinder": blob_cylinder, "blob_sphere": blob_sphere, "box": box, "cone": cone,
         "cylinder": cylinder, "difference": difference, "disc": disc,
-        "height_field": height_field, "intersection": intersection, "lathe": lathe,
+        "height_field": height_field, "intersection": intersection, "isosurface": isosurface,
+        "julia_fractal": julia_fractal, "lathe": lathe, "parametric": parametric,
+        "poly": poly,
         "merge": merge, "mesh": mesh, "mesh2": mesh2, "plane": plane, "polygon": polygon,
         "prism": prism, "sor": sor, "sphere": sphere, "sphere_sweep": sphere_sweep,
         "superellipsoid": superellipsoid, "text": text, "torus": torus,
@@ -824,7 +965,6 @@ def namespace():
     ns.update(textures_inc.TEXTURES)      # Gold_Metal, Glass3, Jade, ... as in textures.inc
     from . import shapes_inc
     ns.update(shapes_inc.shapes())        # Cube, Cylinder_Y, Hyperboloid_Y, ... as in shapes.inc
-    for fn in ("acos", "asin", "atan", "atan2", "ceil", "cos", "degrees", "exp", "floor",
-               "hypot", "log", "pi", "radians", "sin", "sqrt", "tan", "tau"):
-        ns[fn] = getattr(math, fn)
+    ns["pi"], ns["tau"] = math.pi, math.tau
+    ns.update(implicit.function_namespace())  # sin, cos, ..., min, max, f_noise3d: also on grids
     return ns

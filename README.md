@@ -51,11 +51,11 @@ For RayScript's scene files (the scene file and the files it includes):
 ## How the scene maps to Blender
 
 - **Coordinates**: POV-Ray's (y up, z into the screen) are turned into Blender's (z up), so the picture is the same as in POV-Ray.
-- **Shapes** become meshes; models are imported once and reused until their file changes. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block.
+- **Shapes** become meshes; models are imported once and reused until their file changes. Round shapes have 64 segments unless the scene says otherwise; POV-Ray's infinite plane is a 20 km square block. Shapes from functions (isosurface, blob and the like) are sampled on a grid, 64 cells along the longest side unless the scene says otherwise.
 - **CSG** becomes Boolean modifiers (Exact) on the first shape, with the others as cutters; `union` outside other CSG is a group of separate objects.
 - **Materials** become Principled BSDF materials; POV-Ray's patterns become shader nodes, and media become volumes.
 - **Camera, lights and background** become Blender's camera, lights and world; fog is a volume in the world.
 
 ## Examples
 
-The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py` and `pov/tower.pov`.
+The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py`, `math_sculptures.py`, `lava_lamp.py`, `pov/tower.pov` and `pov/functions.pov`.

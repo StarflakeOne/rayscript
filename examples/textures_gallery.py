@@ -7,7 +7,7 @@ names = ["Aluminum", "Blood_Marble", "Brass_Metal", "Bronze_Metal", "Brown_Agate
          "Rubber", "Ruby_Glass", "Sapphire_Agate", "Silver_Metal", "Tan_Wood", "Water",
          "White_Marble"]
 
-camera(location=(0, 9, -12), look_at=(0, 0, 0.8), angle=55)
+camera(location=(0, 10, -13.5), look_at=(0, 0, 0.6), angle=55)
 render(1920, 1080, samples=256)
 area_light((-6, 10, -6), (0, 0, 0), power=4000, size=6)
 sky_sphere([(0, White), (1, (0.4, 0.5, 0.7))])

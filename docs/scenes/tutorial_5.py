@@ -11,10 +11,10 @@ difference(
     cylinder((-1, 0.6, 0), (1, 0.6, 0), 0.35),
     material=plastic("#2f7dd1"),
     rotate=(0, 30, 0),
-    translate=(-2.2, 0, 0.5),
+    translate=(-2.6, 0, 0.5),
 )
 
 # A ring of small glass balls around the gold one
 for i in range(12):
     a = 2 * pi * i / 12
-    sphere((1.8 * cos(a), 0.25, 1.8 * sin(a)), 0.25, material=glass())
+    sphere((1.4 * cos(a), 0.25, 1.4 * sin(a)), 0.25, material=glass())

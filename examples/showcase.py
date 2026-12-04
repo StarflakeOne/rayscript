@@ -33,7 +33,7 @@ torus(0.9, 0.3, material=glass(), rotate=(90, 0, 0), translate=(2.5, 1.2, 0))
 r = seed(7)
 for i in range(16):
     a = 2 * pi * i / 16
-    sphere((4 * cos(a), 0.25, 4 * sin(a) + 2), 0.25,
+    sphere((5.5 * cos(a), 0.25, 5.5 * sin(a) + 3), 0.25,
            material=plastic((rand(r), rand(r), rand(r))))
 
 # Declared once, used three times

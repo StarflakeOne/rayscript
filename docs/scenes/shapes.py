@@ -1,4 +1,4 @@
-camera(location=(0, 3.2, -9), look_at=(0, 0.9, 0), angle=55)
+camera(location=(0, 3.6, -10.5), look_at=(0, 0.9, 0), angle=55)
 area_light((-4, 8, -6), (0, 1, 0), power=2500, size=4)
 background((0.2, 0.22, 0.26))
 plane((0, 1, 0), 0, material=matte((0.75, 0.75, 0.75)))
