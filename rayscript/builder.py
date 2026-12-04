@@ -1,7 +1,9 @@
 """Runs a scene file and turns its description into Blender objects."""
 
 import ast
+import copy
 import math
+from collections import deque
 import os
 import sys
 import time
@@ -196,8 +198,9 @@ def clear(scene, keep=False):
         for coll_name in (CUTTERS_NAME, COLLECTION_NAME):
             coll = bpy.data.collections.get(coll_name)
             if coll:
-                _pool.fill((o, coll) for o in coll.objects if o.type in ('MESH', 'EMPTY'))
-        objects = {o for o in objects if o.type not in ('MESH', 'EMPTY')}
+                _pool.fill((o, coll) for o in coll.objects
+                           if o.type in ('MESH', 'EMPTY', 'CAMERA', 'LIGHT'))
+        objects = {o for o in objects if o.type not in ('MESH', 'EMPTY', 'CAMERA', 'LIGHT')}
     else:
         _pool.drain()
     if objects:
@@ -318,15 +321,18 @@ class _Pool:
         self.free = {}   # (type, name without .001) -> [(object, its collection)]
 
     def fill(self, pairs):
+        # First in, first out: the n-th shape of a name takes the n-th object of
+        # that name, so a shape keeps its object from frame to frame (as motion
+        # blur and keyframes need).
         for obj, coll in pairs:
-            self.free.setdefault((obj.type, obj.name.split(".")[0]), []).append((obj, coll))
+            self.free.setdefault((obj.type, obj.name.split(".")[0]), deque()).append((obj, coll))
 
     def take(self, kind, name):
         # The same name first: renaming thousands of objects is slow.
         for key in [(kind, name)] + [k for k in self.free if k[0] == kind]:
-            items = self.free.get(key, [])
+            items = self.free.get(key, ())
             while items:
-                obj, coll = items.pop()
+                obj, coll = items.popleft()
                 try:
                     if obj.type == kind:
                         return obj, coll
@@ -364,9 +370,11 @@ def _reuse(kind, name, data, coll):
         coll.objects.link(obj)
     if obj.parent is not None:
         obj.parent = None
+    if obj.animation_data is not None:
+        obj.animation_data_clear()  # keyframes for motion blur, from the last frame
     if obj.modifiers:
         obj.modifiers.clear()
-    if kind == 'MESH' and obj.data != data:
+    if kind != 'EMPTY' and obj.data != data:
         obj.data = data
     if not obj.name.startswith(name):
         obj.name = name
@@ -379,6 +387,38 @@ def _reuse(kind, name, data, coll):
         if not getattr(obj, prop):
             setattr(obj, prop, True)
     return obj
+
+
+UNPLACE_GROW, UNPLACE_OFFSET = "rayscript_grow", "rayscript_offset"
+
+
+def _placement(shape):
+    """A sphere as the unit sphere, placed by a transform: all spheres share one
+    mesh, and a moving sphere moves its object (which motion blur needs).
+    Returns (the unit shape, its placing transform in POV-Ray's axes) or None."""
+    if shape.kind != "sphere":
+        return None
+    p = shape.params
+    unit = copy.copy(shape)
+    unit.params = {**p, "center": Vector((0.0, 0.0, 0.0)), "radius": 1.0}
+    place = Matrix.Translation(Vector(p["center"])) @ Matrix.Scale(p["radius"], 4)
+    return unit, place
+
+
+def _set_unplace(obj, place):
+    """Patterns use the shape's own coordinates as they were before placing: the
+    material undoes the placing with these (none: nothing to undo)."""
+    if place is None:
+        for k in (UNPLACE_GROW, UNPLACE_OFFSET):
+            if k in obj:
+                del obj[k]
+        return
+    grow = place[0][0] - 1.0
+    offset = tuple(geometry.to_blender(place.to_translation()))
+    if obj.get(UNPLACE_GROW) != grow:
+        obj[UNPLACE_GROW] = grow
+    if tuple(obj.get(UNPLACE_OFFSET, ())) != offset:
+        obj[UNPLACE_OFFSET] = offset
 
 
 def forget_kept():
@@ -499,6 +539,7 @@ class _Realizer:
         from the mesh, so those meshes carry their material (and are kept by it)."""
         name = shape.name or shape.kind
         own_materials = False
+        placed = None
         if shape.kind == "mesh":
             mesh = sources.load_file(shape.params["path"]).copy()
             mesh.name = name
@@ -508,6 +549,10 @@ class _Realizer:
             mesh.name = name
             own_materials = not mat and any(mesh.materials)
         else:
+            placed = _placement(shape)
+            if placed is not None:
+                shape, place = placed
+                matrix = matrix @ place
             key = self._shape_key(shape)
             if key and csg:
                 key = (key, mat or materials.DEFAULT_MATERIAL)
@@ -539,6 +584,7 @@ class _Realizer:
                 slot.link = 'OBJECT'
                 slot.material = material
         obj.matrix_world = geometry.matrix_to_blender(matrix)
+        _set_unplace(obj, placed[1] if placed else None)
         self._apply_flags(obj, flags)
         return self._link(obj, coll)
 
@@ -627,12 +673,12 @@ def _make_camera(ctx, coll, scene):
         data.dof.focus_distance = max((focus - location).dot(forward), 0.01)
         data.dof.aperture_fstop = max((data.lens / 1000.0) / spec.aperture, 0.1)
 
-    obj = bpy.data.objects.new("camera", data)
+    obj = _reuse('CAMERA', "camera", data, coll)
     obj.matrix_world = geometry.look_at_matrix(location, target, geometry.to_blender(spec.sky))
     obj[TAG] = True
     obj[LOOK_DISTANCE] = (target - location).length  # for Copy Camera
-    coll.objects.link(obj)
-    scene.camera = obj
+    if scene.camera != obj:
+        scene.camera = obj
 
 
 def _set_falloff(data, falloff):
@@ -674,7 +720,7 @@ def _make_lights(ctx, coll):
             data.angle = math.radians(spec.angle)
         if spec.kind != 'SUN':
             _set_falloff(data, spec.falloff or ctx.falloff)
-        obj = bpy.data.objects.new(name, data)
+        obj = _reuse('LIGHT', name, data, coll)
         # Lights are invisible to the camera, also through glass, as in POV-Ray.
         obj.visible_camera = False
         obj.visible_transmission = False
@@ -683,9 +729,8 @@ def _make_lights(ctx, coll):
             obj.matrix_world = geometry.look_at_matrix(
                 loc, geometry.to_blender(spec.point_at), geometry.to_blender((0, 1, 0)))
         else:
-            obj.location = loc
+            obj.matrix_world = Matrix.Translation(loc)  # a reused light may have turned
         obj[TAG] = True
-        coll.objects.link(obj)
 
 
 def _world_image(nt, spec, bg):
@@ -736,9 +781,11 @@ def _world_sky(nt, spec, bg):
     nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
 
 
-def _world_fog(nt, fog):
+def _world_fog(nt, fog, camera):
     """POV-Ray's fog as a world volume: absorb with distance and add the fog colour."""
     output = next(n for n in nt.nodes if n.type == 'OUTPUT_WORLD')
+    if fog.offset is not None:
+        _ground_fog_sky(nt, fog, camera)
     density = 1.0 / fog.distance
     absorb = nt.nodes.new("ShaderNodeVolumeAbsorption")
     glow = nt.nodes.new("ShaderNodeEmission")
@@ -748,9 +795,100 @@ def _world_fog(nt, fog):
     absorb.inputs["Density"].default_value = density
     glow.inputs["Color"].default_value = (*fog.color, 1.0)
     glow.inputs["Strength"].default_value = density
+    if fog.offset is not None:
+        # Ground fog: full below the offset, 1 / (1 + h / altitude)^2 at h above it.
+        geo = nt.nodes.new("ShaderNodeNewGeometry")
+        up = nt.nodes.new("ShaderNodeVectorMath")
+        up.operation = 'DOT_PRODUCT'
+        u = fog.up
+        up.inputs[1].default_value = (u[0], u[2], u[1])  # POV-Ray's y up is Blender's z
+        nt.links.new(geo.outputs["Position"], up.inputs[0])
+        h = _node_math(nt, 'SUBTRACT', up.outputs["Value"], fog.offset)
+        h = _node_math(nt, 'MAXIMUM', h, 0.0)
+        thin = _node_math(nt, 'ADD', _node_math(nt, 'DIVIDE', h, fog.altitude), 1.0)
+        thin = _node_math(nt, 'DIVIDE', density, _node_math(nt, 'POWER', thin, 2.0))
+        nt.links.new(thin, absorb.inputs["Density"])
+        nt.links.new(thin, glow.inputs["Strength"])
     nt.links.new(absorb.outputs[0], add.inputs[0])
     nt.links.new(glow.outputs[0], add.inputs[1])
     nt.links.new(add.outputs[0], output.inputs["Volume"])
+
+
+def _node_math(nt, op, a, b):
+    n = nt.nodes.new("ShaderNodeMath")
+    n.operation = op
+    for k, v in enumerate((a, b)):
+        if isinstance(v, (int, float)):
+            n.inputs[k].default_value = v
+        else:
+            nt.links.new(v, n.inputs[k])
+    return n.outputs[0]
+
+
+def _ground_fog_sky(nt, fog, camera):
+    """Ground fog over the background, which the world volume doesn't reach: the
+    fog a ray from the camera passes through on its way up, worked out exactly."""
+    output = next(n for n in nt.nodes if n.type == 'OUTPUT_WORLD')
+    sky = output.inputs["Surface"].links[0].from_socket
+    u = fog.up
+    eye = camera.location if camera else (0.0, 0.0, 0.0)
+    h0 = sum(a * b for a, b in zip(eye, u)) - fog.offset   # both in POV-Ray's axes
+    a = fog.altitude
+    # Through the fog from h0 upwards, per unit of upward slope:
+    depth = (a / (1.0 + max(h0, 0.0) / a) + max(-h0, 0.0)) / fog.distance
+    coords = nt.nodes.new("ShaderNodeTexCoord")
+    dot = nt.nodes.new("ShaderNodeVectorMath")
+    dot.operation = 'DOT_PRODUCT'
+    dot.inputs[1].default_value = (u[0], u[2], u[1])
+    nt.links.new(coords.outputs["Generated"], dot.inputs[0])
+    slope = _node_math(nt, 'MAXIMUM', dot.outputs["Value"], 1e-4)
+    seen = _node_math(nt, 'EXPONENT', _node_math(nt, 'DIVIDE', -depth, slope), 0.0)
+    haze = nt.nodes.new("ShaderNodeBackground")
+    haze.inputs["Color"].default_value = (*fog.color, 1.0)
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(seen, mix.inputs["Fac"])
+    nt.links.new(haze.outputs[0], mix.inputs[1])
+    nt.links.new(sky, mix.inputs[2])
+    nt.links.new(mix.outputs[0], output.inputs["Surface"])
+
+
+def _world_rainbow(nt, rb):
+    """POV-Ray's rainbow: a ring of colour around the direction the light
+    travels, seen by the camera against the sky."""
+    output = next(n for n in nt.nodes if n.type == 'OUTPUT_WORLD')
+    sky = output.inputs["Surface"].links[0].from_socket
+    d = rb.direction
+    coords = nt.nodes.new("ShaderNodeTexCoord")
+    dot = nt.nodes.new("ShaderNodeVectorMath")
+    dot.operation = 'DOT_PRODUCT'
+    dot.inputs[1].default_value = (d[0], d[2], d[1])  # POV-Ray's y up is Blender's z
+    nt.links.new(coords.outputs["Generated"], dot.inputs[0])
+    angle = _node_math(nt, 'ARCCOSINE', dot.outputs["Value"], 0.0)
+    inner = math.radians(rb.angle - rb.width / 2.0)
+    across = _node_math(nt, 'DIVIDE', _node_math(nt, 'SUBTRACT', angle, inner),
+                        math.radians(rb.width))
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    elements = ramp.color_ramp.elements
+    for k, (pos, rgb, through) in enumerate(rb.stops):
+        e = elements[k] if k < len(elements) else elements.new(pos)
+        e.position = pos
+        e.color = (*rgb, 1.0 - through)
+    for e in list(elements)[len(rb.stops):]:
+        elements.remove(e)
+    nt.links.new(across, ramp.inputs["Fac"])
+    # Only across the ring's width, and only for camera rays.
+    inside = _node_math(nt, 'MULTIPLY', _node_math(nt, 'GREATER_THAN', across, 0.0),
+                        _node_math(nt, 'LESS_THAN', across, 1.0))
+    path = nt.nodes.new("ShaderNodeLightPath")
+    fac = _node_math(nt, 'MULTIPLY', _node_math(nt, 'MULTIPLY', inside, ramp.outputs["Alpha"]),
+                     path.outputs["Is Camera Ray"])
+    ring = nt.nodes.new("ShaderNodeBackground")
+    nt.links.new(ramp.outputs["Color"], ring.inputs["Color"])
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(fac, mix.inputs["Fac"])
+    nt.links.new(sky, mix.inputs[1])
+    nt.links.new(ring.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], output.inputs["Surface"])
 
 
 def _world_camera_only(nt, bg):
@@ -793,8 +931,12 @@ def _make_world(ctx, scene):
         bg.inputs["Color"].default_value = (*spec.color, 1.0)
     if not spec.lighting:
         _world_camera_only(nt, bg)
+    if ctx.rainbow:
+        _world_rainbow(nt, ctx.rainbow)
     if ctx.fog:
-        _world_fog(nt, ctx.fog)
+        _world_fog(nt, ctx.fog, ctx.camera)
+        if ctx.fog.offset is not None:
+            scene.cycles.volume_biased = True  # much faster for fog that changes with height
     scene.world = world
 
 
@@ -820,6 +962,12 @@ def _apply_render(ctx, scene, scene_file):
             scene.view_settings.view_transform = language.LOOKS[spec.look]
     # Light bouncing between surfaces, unless the scene asks for none.
     scene.cycles.diffuse_bounces = 4 if (spec is None or spec.indirect) else 0
+    blur = spec.motion_blur if spec is not None and ctx.animation is not None else 0.0
+    if r.use_motion_blur != (blur > 0.0):
+        r.use_motion_blur = blur > 0.0
+    if blur > 0.0:
+        r.motion_blur_shutter = min(blur, 2.0)
+        r.motion_blur_position = 'CENTER'  # the shutter half before, half after the frame
     stem = os.path.splitext(scene_file)[0]
     if stem.endswith("_pov"):  # a converted .pov: named after the .pov
         stem = stem[:-4]
@@ -889,7 +1037,7 @@ class BuildResult:
         self.count, self.seconds, self.files = count, seconds, files
 
 
-def build(path, scene, texts=None, preview=False):
+def build(path, scene, texts=None, preview=False, frame=None):
     """Run the scene file and rebuild the scene.
 
     texts maps file paths to unsaved editor contents. preview builds faster at
@@ -900,7 +1048,8 @@ def build(path, scene, texts=None, preview=False):
     r = scene.render
     size = (int(r.resolution_x * r.resolution_percentage / 100),
             int(r.resolution_y * r.resolution_percentage / 100))
-    ctx, files = run_file(path, texts, scene.frame_current, stored_animation(scene), size)
+    frame = scene.frame_current if frame is None else frame
+    ctx, files = run_file(path, texts, frame, stored_animation(scene), size)
     clear(scene, keep=True)
     coll, cutters = _ensure_collections(scene)
     _kept.start()
@@ -909,12 +1058,12 @@ def build(path, scene, texts=None, preview=False):
         realizer = _Realizer(ctx, scene, coll, cutters, preview)
         for shape in ctx.shapes:
             realizer.realize(shape, Matrix.Identity(4), None, frozenset(), False, coll)
-        _pool.drain()
         _kept.finish()
         shading.kept.finish()
         _apply_render(ctx, scene, os.path.abspath(path))
         _make_camera(ctx, coll, scene)
         _make_lights(ctx, coll)
+        _pool.drain()
         _make_world(ctx, scene)
         _apply_animation(ctx, scene)
     except SceneError:
@@ -925,3 +1074,40 @@ def build(path, scene, texts=None, preview=False):
     finally:
         _pool.drain()  # what wasn't reused goes, also when the build failed
     return BuildResult(realizer.count, time.perf_counter() - start, files)
+
+
+def _transforms(scene):
+    """Each built object's own transform, by object."""
+    out = {}
+    for name in (COLLECTION_NAME, CUTTERS_NAME):
+        coll = bpy.data.collections.get(name)
+        if coll:
+            for obj in coll.all_objects:
+                out[obj.as_pointer()] = (obj, obj.matrix_basis.copy())
+    return out
+
+
+def build_blurred(path, scene, texts=None):
+    """Build the current frame for a render with motion blur: the frames before
+    and after are built too, and what moves gets keyframes at all three, which
+    Cycles blurs between. Shapes keep their objects from build to build, so the
+    keyframes go to the right ones."""
+    frame = scene.frame_current
+    build(path, scene, texts, frame=frame - 1)
+    before = _transforms(scene)
+    build(path, scene, texts, frame=frame + 1)
+    after = _transforms(scene)
+    result = build(path, scene, texts, frame=frame)
+    for key, (obj, now) in _transforms(scene).items():
+        if key not in before or key not in after:
+            continue
+        steps = ((frame - 1, before[key][1]), (frame, now), (frame + 1, after[key][1]))
+        if all(m == now for _, m in steps):
+            continue
+        obj.rotation_mode = 'QUATERNION'  # turns the short way between frames
+        for f, m in steps:
+            obj.matrix_basis = m
+            for path_name in ("location", "rotation_quaternion", "scale"):
+                obj.keyframe_insert(path_name, frame=f)
+        obj.matrix_basis = now
+    return result

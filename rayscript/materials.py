@@ -5,6 +5,7 @@ These are plain, hashable descriptions; shading.py turns them into Cycles
 materials, one per distinct description.
 """
 
+import math
 from dataclasses import dataclass, field, replace
 
 from .patterns import WHITE, Pattern, PovColor, parse_color, parse_pigment
@@ -66,6 +67,15 @@ def pov_highlight_roughness(size):
     return min(max(alpha ** 0.5, 0.02), 1.0)          # Blender's roughness is its root
 
 
+def pov_highlight_level(amount, exponent):
+    """Blender's Specular IOR Level for a POV-Ray highlight of this amount and
+    Blinn exponent: as bright at its peak. A microfacet highlight peaks at
+    F0 (n + 2) / 8 pi, and F0 is 0.08 x the level. Kept below 2, since a
+    stronger level also mirrors the surroundings, which POV-Ray's highlights don't."""
+    level = max(float(amount), 0.0) * 100.0 * math.pi / (max(float(exponent), 0.0) + 2.0)
+    return min(level, 2.0)
+
+
 def finish(base=None, *, ambient=None, diffuse=None, roughness=None, specular=None,
            phong=None, phong_size=40.0, reflection=None, reflection_roughness=None,
            metallic=None, tinted=None, coat=None, irid=None, subsurface=None,
@@ -77,10 +87,12 @@ def finish(base=None, *, ambient=None, diffuse=None, roughness=None, specular=No
     # As POV-Ray's #default, default(finish=...) gives what a finish leaves out.
     start = base if isinstance(base, Finish) else (_default_finish or Finish())
     if phong is not None:
+        # Phong measures the reflected ray against the light: twice the angle of
+        # a Blinn highlight, so it matches a Blinn exponent four times its size.
         if roughness is None:
-            roughness = pov_highlight_roughness(float(phong_size))
+            roughness = pov_highlight_roughness(4.0 * float(phong_size))
         if specular is None:
-            specular = 0.5 + 0.5 * min(max(float(phong), 0.0), 1.0)
+            specular = pov_highlight_level(phong, 4.0 * float(phong_size))
 
     def pick(value, current, convert=float):
         return current if value is None else convert(value)
@@ -138,12 +150,15 @@ class Interior:
     fade_color: tuple = (0.0, 0.0, 0.0)
     media: tuple = ()
     explicit: bool = False      # given with interior(): its ior also bends see-through light
+    dispersion: float = 1.0     # above 1: violet bends this much more than red
 
 
-def interior(base=None, *, ior=None, fade_distance=None, fade_color=None, media=None):
+def interior(base=None, *, ior=None, fade_distance=None, fade_color=None, media=None,
+             dispersion=None):
     """POV-Ray's interior. fade_distance and fade_color tint thick glass;
-    media is one media() or a list of them. Given another interior first,
-    it changes only what is given."""
+    media is one media() or a list of them; dispersion above 1 splits light into
+    colours, as a prism (the ratio of violet's ior to red's). Given another
+    interior first, it changes only what is given."""
     if isinstance(media, Media):
         media = (media,)
     start = base if isinstance(base, Interior) else Interior()
@@ -152,7 +167,8 @@ def interior(base=None, *, ior=None, fade_distance=None, fade_color=None, media=
         fade_distance=start.fade_distance if fade_distance is None
         else max(float(fade_distance), 0.0),
         fade_color=start.fade_color if fade_color is None else parse_color(fade_color),
-        media=start.media if media is None else tuple(media), explicit=True)
+        media=start.media if media is None else tuple(media), explicit=True,
+        dispersion=start.dispersion if dispersion is None else max(float(dispersion), 1.0))
 
 
 _default_finish = None    # set by default(finish=...) in a scene file
@@ -185,9 +201,12 @@ class Material:
     emission: tuple = (0.0, 0.0, 0.0)
     emission_strength: float = 0.0
     layers: tuple = ()                  # textures on top, as POV-Ray's layered textures
+    blend: tuple = ()                   # (pattern, ((position, texture), ...)): a texture_map
 
     @property
     def viewport_color(self):
+        if self.blend:
+            return self.blend[1][0][1].viewport_color
         p = self.pigment
         return p.first_color if isinstance(p, Pattern) else p
 
@@ -196,7 +215,12 @@ class Material:
         pig = self.pigment.moved(op, value) if isinstance(self.pigment, Pattern) else self.pigment
         nor = self.normal.moved(op, value) if isinstance(self.normal, Pattern) else self.normal
         layers = tuple(layer._moved(op, value) for layer in self.layers)
-        return replace(self, pigment=pig, normal=nor, layers=layers)
+        blend = ()
+        if self.blend:
+            pattern, stops = self.blend
+            blend = (pattern.moved(op, value),
+                     tuple((pos, t._moved(op, value)) for pos, t in stops))
+        return replace(self, pigment=pig, normal=nor, layers=layers, blend=blend)
 
     def layered(self, *tops):
         """This texture with others on top: where a top texture is see-through
@@ -218,6 +242,30 @@ class Material:
 
     def translate(self, offset):
         return self._moved("translate", offset)
+
+
+def texture_map(pattern, stops, *, name=None):
+    """POV-Ray's texture_map: whole textures blended by a pattern, as
+    texture_map(gradient(y), [(0, Gold_Metal), (1, White_Marble)])."""
+    if not isinstance(pattern, Pattern):
+        raise ValueError("texture_map needs a pattern first, such as gradient(y)")
+    out = []
+    for item in stops:
+        try:
+            pos, tex = item
+        except (TypeError, ValueError):
+            raise ValueError("texture_map entries must be (position, texture)") from None
+        if type(tex).__name__ == "Missing":
+            tex = texture()
+        if not isinstance(tex, Material):
+            raise ValueError("texture_map entries must be textures")
+        out.append((min(max(float(pos), 0.0), 1.0), tex))
+    if not out:
+        raise ValueError("texture_map needs at least one entry")
+    out.sort(key=lambda e: e[0])
+    if len(out) == 1:
+        return out[0][1]
+    return replace(out[0][1], label=name or "texture_map", layers=(), blend=(pattern, tuple(out)))
 
 
 def texture(pigment=DEFAULT_COLOR, *, normal=None, finish=None, interior=None,

@@ -1,5 +1,47 @@
 # Release Notes
 
+## 0.9.0
+
+Motion blur, keyframes when converting, a test suite, and most of what the POV-Ray converter still lacked.
+
+### Animation
+- **render(motion_blur=...)**: moving shapes, lights and the camera blur while the shutter is open, given in frames.
+- **Convert to Blender** turns an animation into keyframes: the copies move, turn and change size as the shapes did, and the camera and lights keep their changes.
+- Shapes keep their objects from frame to frame, also the camera and lights.
+
+### POV-Ray files
+- **pigment_map**, **normal_map** and **texture_map**: pigments, normals and whole textures blended by a pattern, also declared maps.
+- **Patterns** that were replaced by others before: hexagon, cells, facets, mandel, quilted, slope, spiral1, spiral2, tiling (pavement as tiling), boxed, planar and aoi.
+- **#if**, **#elseif**, **#ifdef** and **#ifndef** inside blocks take the branch their condition picks, when it is known while converting.
+- **clipped_by**, as an intersection (the cut is closed, where POV-Ray leaves it open).
+- **warp { repeat }**, with offset and flip.
+- **lemon** and **ovus**.
+- **Ground fog** (fog_type 2), also over the sky at the horizon; **rainbow**; declared **sky_sphere**, **fog** and **rainbow**.
+- **dispersion**: glass splits light into colours.
+- **photons**: noted as approximated; see-through shapes already let light into their shadows.
+- Highlights as bright and as wide as POV-Ray's: phong, specular and roughness, which were too dim and too wide before.
+- What is converted only nearly so gets an "# Approximated" comment.
+
+### Language
+- **texture_map()**, and **pigment_map** and **normal_map** on patterns.
+- **hexagon()**, **cells()**, **facets()**, **mandel()**, **quilted()**, **slope()**, **spiral1()**, **spiral2()**, **tiling()**, **boxed()**, **planar()** and **aoi()**.
+- **repeat**, **repeat_offset** and **repeat_flip** on patterns.
+- **lemon()** and **ovus()**.
+- **fog(ground=..., altitude=...)** for ground fog, and **rainbow()**.
+- **interior(dispersion=...)**.
+- Highlights from finish(phong=...) are brighter and narrower, as POV-Ray's, and every surface has highlights again in converted scenes.
+- Spheres share one mesh, also when their centres and sizes differ.
+
+### Tests
+- **tests/run_tests.py** builds every example and documentation scene, converts POV-Ray files and checks the converter's output, POV-Ray's random numbers, motion blur and keyframes.
+
+### Examples
+- **carousel.py**: an animation with motion blur.
+- **pov/terrace.pov**: eggs, lemons, blended textures and pigments, dispersion, ground fog and a rainbow.
+
+### Next
+- 1.0.0: a gallery of examples, and a last pass over the panel, the manual and the error messages.
+
 ## 0.8.0
 
 Speed, Convert to Blender, and Remove from File and Uninstall.

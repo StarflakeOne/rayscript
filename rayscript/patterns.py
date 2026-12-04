@@ -102,7 +102,14 @@ class Pattern:
             raise ValueError("pattern scale must not be 0")
         if op not in ("scale", "rotate", "translate"):
             raise ValueError(f"unknown transformation {op}")
-        return replace(self, transforms=self.transforms + ((op, v),))
+        params = self.params
+        if any(k in ("pigment_map", "normal_map") for k, _ in params):
+            # Map entries move with the pattern, as in POV-Ray.
+            params = tuple((k, tuple((pos, e.moved(op, value) if isinstance(e, Pattern) else e)
+                                     for pos, e in val))
+                           if k in ("pigment_map", "normal_map") else (k, val)
+                           for k, val in params)
+        return replace(self, transforms=self.transforms + ((op, v),), params=params)
 
     def param(self, name, default=None):
         return dict(self.params).get(name, default)
@@ -152,11 +159,43 @@ def _color_map_parts(color_map):
     return tuple((p, col) for p, col, _, _ in stops), clear
 
 
+def _blend_map(stops, what):
+    """pigment_map and normal_map: (position, pigment or pattern) stops, sorted."""
+    out = []
+    for item in stops:
+        try:
+            pos, value = item
+        except (TypeError, ValueError):
+            raise ValueError(f"{what} entries must be (position, {what[:-4]})") from None
+        if type(value).__name__ == "Missing":
+            value = WHITE if what == "pigment_map" else None
+        elif value is None and what == "normal_map":
+            pass  # a flat entry
+        elif not isinstance(value, Pattern):
+            if what == "normal_map":
+                raise ValueError("normal_map entries must be patterns, such as bumps(0.5)")
+            value = parse_color(value)
+        out.append((min(max(float(pos), 0.0), 1.0), value))
+    if not out:
+        raise ValueError(f"{what} needs at least one entry")
+    return tuple(sorted(out, key=lambda st: st[0]))
+
+
 def _pattern(kind, color_map=None, *, turbulence=0.0, octaves=6, omega=0.5, lambda_=2.0,
              scale=1.0, rotate=(0, 0, 0), translate=(0, 0, 0), amount=0.5,
-             constant=False, **params):
+             constant=False, pigment_map=None, normal_map=None, **params):
     if any(abs(c) < 1e-12 for c in _vec3(scale, "scale")):
         raise ValueError("pattern scale must not be 0")
+    if pigment_map is not None:
+        params["pigment_map"] = _blend_map(pigment_map, "pigment_map")
+    if normal_map is not None:
+        params["normal_map"] = _blend_map(normal_map, "normal_map")
+    if params.get("repeat") is not None:
+        # warp { repeat }: the pattern repeats every so far along one axis.
+        params["repeat"] = _vec3(params["repeat"], "repeat")
+        for k in ("repeat_offset", "repeat_flip"):
+            if params.get(k) is not None:
+                params[k] = _vec3(params[k], k)
     stops, clear = _color_map_parts(color_map)
     return Pattern(
         kind=kind, params=tuple(sorted(params.items())), color_map=stops, clear_map=clear,
@@ -295,6 +334,68 @@ def wrinkles(amount=0.5, **kw):
     return _pattern("wrinkles", kw.pop("color_map", None), amount=amount, **kw)
 
 
+def aoi(color_map=None, **kw):
+    """The angle the surface is seen at: 0 facing the camera, 1 at the edges."""
+    return _pattern("aoi", color_map, **kw)
+
+
+def boxed(color_map=None, **kw):
+    """1 at the origin, fading to 0 at the faces of the cube from -1 to 1."""
+    return _pattern("boxed", color_map, **kw)
+
+
+def cells(color_map=None, **kw):
+    """A random value for every unit cube."""
+    return _pattern("cells", color_map, **kw)
+
+
+def facets(amount=0.5, *, size=0.1, **kw):
+    """Flat facets, as cut stone (for normal=)."""
+    return _pattern("facets", kw.pop("color_map", None), amount=amount, size=float(size), **kw)
+
+
+def hexagon(color1=(0, 0, 1), color2=(0, 1, 0), color3=(1, 0, 0), **kw):
+    """Hexagons of three colours in the x-z plane, as POV-Ray's hexagon."""
+    return _pattern("hexagon", ((0.0, color1), (0.5, color2), (1.0, color3)), constant=True,
+                    **kw)
+
+
+def mandel(iterations=25, color_map=None, **kw):
+    """The Mandelbrot set in the x-y plane: 0 inside, rising towards the edge."""
+    return _pattern("mandel", color_map, iterations=max(min(int(iterations), 40), 1), **kw)
+
+
+def planar(color_map=None, **kw):
+    """1 in the x-z plane, fading to 0 at distance 1 above and below."""
+    return _pattern("planar", color_map, **kw)
+
+
+def quilted(color_map=None, **kw):
+    """Cubes with rounded, puffed-up faces, as a quilt."""
+    return _pattern("quilted", color_map, **kw)
+
+
+def slope(direction=(0, 1, 0), color_map=None, **kw):
+    """How much the surface faces direction: 0 facing away, 1 facing it."""
+    return _pattern("slope", color_map, direction=_vec3(direction, "direction"), **kw)
+
+
+def spiral1(arms=1, color_map=None, **kw):
+    """A spiral of arms around the y axis."""
+    return _pattern("spiral1", color_map, arms=float(arms), **kw)
+
+
+def spiral2(arms=1, color_map=None, **kw):
+    """Two spirals turning opposite ways around the y axis."""
+    return _pattern("spiral2", color_map, arms=float(arms), **kw)
+
+
+def tiling(kind=1, color_map=None, **kw):
+    """Tiles in the x-z plane: 1 squares, 2 hexagons, 3 triangles; tiles are 1
+    and their edges fall to 0. Other kinds of POV-Ray's tiling use squares."""
+    return _pattern("tiling", color_map, tiling=int(kind), **kw)
+
+
 def pigment(base, *, color_map=None, turbulence=None, octaves=None, omega=None,
             lambda_=None, **_ignored):
     """A declared pattern with changes, as pigment { P_Name color_map { ... } }
@@ -317,11 +418,14 @@ def pigment(base, *, color_map=None, turbulence=None, octaves=None, omega=None,
 
 PATTERNS = {
     "pigment": pigment, "pov_color": pov_color,
-    "agate": agate, "bozo": bozo, "brick": brick, "bumps": bumps, "checker": checker,
-    "crackle": crackle, "cylindrical": cylindrical, "dents": dents, "gradient": gradient,
-    "granite": granite, "image_map": image_map, "leopard": leopard, "marble": marble,
-    "onion": onion, "radial": radial, "ripples": ripples, "spherical": spherical,
-    "spotted": spotted, "waves": waves, "wood": wood, "wrinkles": wrinkles,
+    "agate": agate, "aoi": aoi, "bozo": bozo, "boxed": boxed, "brick": brick,
+    "bumps": bumps, "cells": cells, "checker": checker, "crackle": crackle,
+    "cylindrical": cylindrical, "dents": dents, "facets": facets, "gradient": gradient,
+    "granite": granite, "hexagon": hexagon, "image_map": image_map, "leopard": leopard,
+    "mandel": mandel, "marble": marble, "onion": onion, "planar": planar,
+    "quilted": quilted, "radial": radial, "ripples": ripples, "slope": slope,
+    "spherical": spherical, "spiral1": spiral1, "spiral2": spiral2, "spotted": spotted,
+    "tiling": tiling, "waves": waves, "wood": wood, "wrinkles": wrinkles,
 }
 
 for _fn in PATTERNS.values():

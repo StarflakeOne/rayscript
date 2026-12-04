@@ -123,6 +123,10 @@ def run_build(scene, preview=False):
                 raise builder.SceneError(exc.message, getattr(exc, "file", path), exc.line,
                                          files={path}) from None
         result = builder.build(target, scene, texts, preview)
+        if not preview and scene.render.use_motion_blur and builder.is_animated(scene):
+            # Motion blur (known after the first build): the frames around this one too.
+            result = builder.build_blurred(target, scene, texts)
+        _remember_full(scene, preview)
     except builder.SceneError as exc:
         settings.error = str(exc)
         _remember((exc.files or {path}) | pov_files, texts)
@@ -138,9 +142,15 @@ def run_build(scene, preview=False):
     return None
 
 
+def _remember_full(scene, preview):
+    global _full_frame
+    _full_frame = None if preview else (scene.name, scene.frame_current)
+
+
 def reset():
-    global _state
+    global _state, _full_frame
     _state = _State()
+    _full_frame = None
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +205,7 @@ def _on_load(_dummy):
 
 
 _frame_building = False
+_full_frame = None  # (scene, frame) of the last full-quality build
 
 
 @bpy.app.handlers.persistent
@@ -204,6 +215,10 @@ def _on_frame(scene, _depsgraph=None):
     global _frame_building
     if _frame_building or not scene.rayscript.file or not builder.is_animated(scene):
         return
+    if scene.frame_subframe != 0.0:
+        return  # motion blur's in-between times: the keyframes give them
+    if _full_frame == (scene.name, scene.frame_current):
+        return  # built at full quality already (the renderer coming back to it)
     _frame_building = True
     try:
         run_build(scene, preview=not bpy.app.is_job_running('RENDER'))

@@ -40,6 +40,7 @@ class Context:
         self.camera = None
         self.world = None
         self.fog = None
+        self.rainbow = None
         self.render = None
         self.segments = DEFAULT_SEGMENTS
         self.falloff = "quadratic"
@@ -496,6 +497,87 @@ def lathe(points, *, spline="linear", segments=None, material=None, name=None,
                    (no_shadow, no_image, no_reflection))
 
 
+def _arc(center, radius, start, end, steps):
+    """Points along a circle in the (radius, height) plane, from angle start to end."""
+    return [(center[0] + radius * math.cos(start + (end - start) * i / steps),
+             center[1] + radius * math.sin(start + (end - start) * i / steps))
+            for i in range(steps + 1)]
+
+
+def _spindle_center(p1, p2, radius):
+    """The centre, on the axis side, of the circle of this radius through two
+    profile points: the arc between them bulges outwards."""
+    mx, my = (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    half = math.hypot(dx, dy) / 2
+    if radius < half:
+        raise ValueError("the inner radius is too small to reach between the ends")
+    along = math.sqrt(radius * radius - half * half)
+    nx, ny = dy / (2 * half), -dx / (2 * half)   # a normal of the chord
+    if nx > 0:
+        nx, ny = -nx, -ny                          # towards the axis
+    return (mx + nx * along, my + ny * along)
+
+
+def _along(shape, base, cap):
+    """A shape made along +y from the origin, turned to run from base to cap."""
+    b, c = Vector(vec3(base, "base")), Vector(vec3(cap, "cap"))
+    v = (c - b).normalized()
+    u = v.orthogonal().normalized()
+    w = u.cross(v)
+    return shape.transform(matrix(*u, *v, *w, *b))
+
+
+def lemon(base, base_radius, cap, cap_radius, inner_radius, *, segments=None,
+          material=None, name=None, scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
+    """POV-Ray's lemon: the inside of a spindle torus of inner_radius between
+    two flat ends, from base (of base_radius) to cap (of cap_radius)."""
+    rb, rc = max(float(base_radius), 0.0), max(float(cap_radius), 0.0)
+    length = (Vector(vec3(cap, "cap")) - Vector(vec3(base, "base"))).length
+    if length < 1e-9:
+        raise ValueError("lemon: base and cap must differ")
+    p1, p2 = (rb, 0.0), (rc, length)
+    radius = _positive(inner_radius, "inner radius")
+    cx, cy = _spindle_center(p1, p2, radius)
+    a1, a2 = math.atan2(p1[1] - cy, p1[0] - cx), math.atan2(p2[1] - cy, p2[0] - cx)
+    profile = [(0.0, 0.0)] + _arc((cx, cy), radius, a1, a2, 48) + [(0.0, length)]
+    profile = [(max(r, 0.0), h) for r, h in profile]
+    shape = lathe(profile, segments=segments)
+    shape = _along(shape, base, cap)
+    return _finish(shape, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def ovus(bottom_radius, top_radius, *, radius=None, distance=None, segments=None, material=None, name=None,
+         scale=None, rotate=None, translate=None,
+         no_shadow=False, no_image=False, no_reflection=False):
+    """POV-Ray's ovus: an egg of two spheres, the bottom one at the origin and the
+    top one distance above it (by default bottom_radius), joined smoothly.
+    radius: of the joining curve (by default twice the bottom radius, kept
+    larger than both spheres)."""
+    rb = _positive(bottom_radius, "bottom radius")
+    rt = _positive(top_radius, "top radius")
+    d = _positive(distance, "distance") if distance is not None else rb
+    big = max(float(radius) if radius is not None else 2.0 * rb, max(rb, rt) * 1.01)
+    c = (d * d + (big - rb) ** 2 - (big - rt) ** 2) / (2 * d)
+    a = math.sqrt(max((big - rb) ** 2 - c * c, 0.0))
+    center = (-a, c)
+    # Where the joining circle touches each sphere: on the line from its centre
+    # through the sphere's centre.
+    t1 = math.atan2(0.0 - c, a)      # towards the bottom sphere's centre
+    t2 = math.atan2(d - c, a)        # towards the top one
+    b_start = math.atan2(c + big * math.sin(t1), center[0] + big * math.cos(t1))
+    profile = _arc((0.0, 0.0), rb, -math.pi / 2, b_start, 24)
+    profile += _arc(center, big, t1, t2, 32)[1:]
+    top_end = math.atan2(c + big * math.sin(t2) - d, center[0] + big * math.cos(t2))
+    profile += _arc((0.0, d), rt, top_end, math.pi / 2, 24)[1:]
+    profile = [(max(r, 0.0), h) for r, h in profile]
+    shape = lathe(profile, segments=segments)
+    return _finish(shape, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
 def sor(points, *, open=False, segments=None, material=None, name=None,
         scale=None, rotate=None, translate=None,
         no_shadow=False, no_image=False, no_reflection=False):
@@ -836,16 +918,22 @@ class WorldSpec:
 
 
 class FogSpec:
-    def __init__(self, distance, color):
+    def __init__(self, distance, color, offset=None, altitude=1.0, up=(0.0, 1.0, 0.0)):
         self.distance, self.color = distance, color
+        self.offset, self.altitude, self.up = offset, altitude, up  # ground fog when offset
+
+
+class RainbowSpec:
+    def __init__(self, direction, angle, width, stops):
+        self.direction, self.angle, self.width, self.stops = direction, angle, width, stops
 
 
 class RenderSpec:
     def __init__(self, width, height, samples, denoise, transparent, output, look,
-                 indirect=True):
+                 indirect=True, motion_blur=0.0):
         self.width, self.height, self.samples = width, height, samples
         self.denoise, self.transparent, self.output = denoise, transparent, output
-        self.look, self.indirect = look, indirect
+        self.look, self.indirect, self.motion_blur = look, indirect, motion_blur
 
 
 def _light_color(color):
@@ -988,24 +1076,64 @@ def sky(sun=(1, 1, 1), *, strength=0.15):
     _current().world = WorldSpec("sky", strength=float(strength), sun=d.normalized())
 
 
-def fog(distance, *, color=(0.8, 0.8, 0.8)):
-    """POV-Ray's fog: things fade towards color with distance (about 63% at distance)."""
-    _current().fog = FogSpec(_positive(distance, "distance"), _light_color(color))
+def fog(distance, *, color=(0.8, 0.8, 0.8), ground=None, altitude=1.0, up=(0, 1, 0)):
+    """POV-Ray's fog: things fade towards color with distance (about 63% at distance).
+    ground: a height, for ground fog (POV-Ray's fog_type 2 with fog_offset): full
+    below it and thinning above, to a quarter at altitude above it."""
+    u = vec3(up, "up")
+    if u.length < 1e-12:
+        raise ValueError("up must not be zero")
+    _current().fog = FogSpec(_positive(distance, "distance"), _light_color(color),
+                             None if ground is None else float(ground),
+                             _positive(altitude, "altitude"), tuple(u.normalized()))
+
+
+def rainbow(direction, *, angle=42.0, width=5.0, color_map=None):
+    """POV-Ray's rainbow: a ring of colour in the sky, angle degrees around the
+    direction the light travels (from the sun, through the viewer). color_map
+    runs across its width, from inside to outside; a fourth number in a colour
+    is how much it lets through (transmit)."""
+    d = vec3(direction, "direction")
+    if d.length < 1e-12:
+        raise ValueError("direction must not be zero")
+    stops = []
+    for item in color_map or [(0.0, (1, 0, 0, 0.5)), (0.25, (1, 1, 0, 0.5)),
+                              (0.5, (0, 1, 0, 0.5)), (0.75, (0, 0, 1, 0.5)),
+                              (1.0, (1, 0, 1, 0.5))]:
+        try:
+            pos, color, *amounts = item   # (position, colour[, filter, transmit])
+        except (TypeError, ValueError):
+            raise ValueError("color_map entries must be (position, colour)") from None
+        if amounts:
+            rgb, through = tuple(float(c) for c in tuple(color)[:3]), max(map(float, amounts))
+        elif isinstance(color, patterns.PovColor):
+            rgb, through = tuple(color), max(color.filter, color.transmit)
+        elif isinstance(color, (int, float)):
+            rgb, through = (float(color),) * 3, 0.0
+        else:
+            parts = tuple(float(c) for c in color)
+            rgb, through = parts[:3], (parts[3] if len(parts) > 3 else 0.0)
+        stops.append((min(max(float(pos), 0.0), 1.0), rgb, min(max(through, 0.0), 1.0)))
+    if not stops:
+        raise ValueError("color_map needs at least one colour")
+    _current().rainbow = RainbowSpec(tuple(d.normalized()), float(angle),
+                                     _positive(width, "width"), tuple(sorted(stops)))
 
 
 LOOKS = {"agx": 'AgX', "filmic": 'Filmic', "raw": 'Raw', "standard": 'Standard'}
 
 
 def render(width=None, height=None, *, samples=None, denoise=None, transparent=None,
-           output=None, look=None, indirect=True):
+           output=None, look=None, indirect=True, motion_blur=0.0):
     """Render settings. output is the image file, relative to the scene file;
     for an animation, frames are numbered after its name, or it is a video
     (.mp4, .mov or .mkv).
     look: "agx" (Blender's default, soft highlights), "filmic", "standard"
     (plain colours, as POV-Ray) or "raw" (no gamma, as POV-Ray scenes without
     assumed_gamma). indirect=False: no light bouncing between surfaces, as
-    POV-Ray without radiosity. Other settings not given keep their values in
-    Blender.
+    POV-Ray without radiosity. motion_blur: in an animation, how long the
+    shutter is open, in frames (0.5 is a film camera's); moving shapes, lights
+    and the camera blur. Other settings not given keep their values in Blender.
     """
     if look is not None and look not in LOOKS:
         raise ValueError(f"look must be one of {', '.join(LOOKS)}")
@@ -1027,7 +1155,7 @@ def render(width=None, height=None, *, samples=None, denoise=None, transparent=N
         int(_positive(samples, "samples")) if samples is not None else None,
         None if denoise is None else bool(denoise),
         None if transparent is None else bool(transparent),
-        out, look, bool(indirect))
+        out, look, bool(indirect), max(float(motion_blur), 0.0))
 
 
 class AnimationSpec:
@@ -1288,7 +1416,7 @@ def namespace():
         "blob_cylinder": blob_cylinder, "blob_sphere": blob_sphere, "box": box, "cone": cone,
         "cylinder": cylinder, "difference": difference, "disc": disc,
         "height_field": height_field, "intersection": intersection, "isosurface": isosurface,
-        "julia_fractal": julia_fractal, "lathe": lathe, "parametric": parametric,
+        "julia_fractal": julia_fractal, "lathe": lathe, "lemon": lemon, "ovus": ovus, "parametric": parametric,
         "poly": poly,
         "merge": merge, "mesh": mesh, "mesh2": mesh2, "plane": plane, "polygon": polygon,
         "prism": prism, "sor": sor, "sphere": sphere, "sphere_sweep": sphere_sweep,
@@ -1296,14 +1424,15 @@ def namespace():
         "triangle": triangle, "union": union,
         # Camera, lights, background, settings
         "area_light": area_light, "background": background, "camera": camera,
-        "default": default, "environment": environment, "fog": fog, "light": light, "render": render,
+        "default": default, "environment": environment, "fog": fog, "rainbow": rainbow, "light": light, "render": render,
         "settings": settings, "sky": sky, "sky_sphere": sky_sphere,
         "spotlight": spotlight, "sun": sun,
         # Materials
         "emissive": materials.emissive, "finish": materials.finish,
         "glass": materials.glass, "interior": materials.interior,
         "material": materials.material, "matte": materials.matte, "media": materials.media,
-        "metal": materials.metal, "plastic": materials.plastic, "texture": materials.texture,
+        "metal": materials.metal, "plastic": materials.plastic, "texture": materials.texture, "texture_map": materials.texture_map,
+        "pov_highlight_level": materials.pov_highlight_level,
         "pov_highlight_roughness": materials.pov_highlight_roughness,
         # Randomness and vectors (x, y, z as in POV-Ray)
         "rand": rand, "seed": seed, "vec": vec,

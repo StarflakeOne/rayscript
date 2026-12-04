@@ -18,6 +18,7 @@ class _Graph:
         self.nt = nt
         self._column = {}
         self._pov = None
+        self._object = None
 
     # -- basics ---------------------------------------------------------------
 
@@ -61,7 +62,19 @@ class _Graph:
     # -- coordinates ------------------------------------------------------------
 
     def object_coords(self):
-        return self.node("ShaderNodeTexCoord", -12).outputs["Object"]
+        """The shape's own coordinates. A placed shape (a sphere) has its placing
+        undone, with the object's rayscript_grow and rayscript_offset (0 when
+        missing), so patterns stay where POV-Ray has them."""
+        if self._object is None:
+            coords = self.node("ShaderNodeTexCoord", -13).outputs["Object"]
+            grow = self.node("ShaderNodeAttribute", -13, attribute_type='OBJECT',
+                             attribute_name="rayscript_grow")
+            offset = self.node("ShaderNodeAttribute", -13, attribute_type='OBJECT',
+                               attribute_name="rayscript_offset")
+            scaled = self.vmath('SCALE', coords, self.math('ADD', grow.outputs["Fac"], 1.0, -13),
+                                -12)
+            self._object = self.vmath('ADD', scaled, offset.outputs["Vector"], -12)
+        return self._object
 
     def pov_coords(self):
         """Object coordinates in POV-Ray's axes (y up)."""
@@ -96,6 +109,8 @@ class _Graph:
             m.inputs["Rotation"].default_value = tuple(math.radians(a) for a in p.rotate)
             m.inputs["Scale"].default_value = p.scale
             point = m.outputs["Vector"]
+        if p.param("repeat"):
+            point = self._repeat(p, point)
         if p.turbulence > 0.0:
             noise = self.node("ShaderNodeTexNoise", -8)
             self.link(point, noise.inputs["Vector"])
@@ -107,6 +122,35 @@ class _Graph:
             offset = self.vmath('SCALE', offset, 2.0 * p.turbulence, -7)
             point = self.vmath('ADD', point, offset, -7)
         return point
+
+    def _repeat(self, p, point):
+        """warp { repeat }: the axis and width from the repeat vector; each
+        repeat moves by the offset, and odd ones flip along the axes flip names."""
+        rep = p.param("repeat")
+        axis = max(range(3), key=lambda k: abs(rep[k]))
+        width = abs(rep[axis])
+        if width < 1e-9:
+            return point
+        parts = list(self._xyz(point))
+        n = self.math('FLOOR', self.math('DIVIDE', parts[axis], width), column=-8)
+        parts[axis] = self.math('SUBTRACT', parts[axis], self.math('MULTIPLY', n, width), -8)
+        offset = p.param("repeat_offset") or (0.0, 0.0, 0.0)
+        for k in range(3):
+            if offset[k]:
+                parts[k] = self.math('ADD', parts[k], self.math('MULTIPLY', n, offset[k], -8), -8)
+        flip = p.param("repeat_flip") or (0.0, 0.0, 0.0)
+        if any(flip):
+            odd = self.math('FLOORED_MODULO', n, 2.0, -8)
+            for k in range(3):
+                if flip[k]:
+                    mirrored = (self.math('SUBTRACT', width, parts[k], -8) if k == axis
+                                else self.math('MULTIPLY', parts[k], -1.0, -8))
+                    parts[k] = self.math('ADD', parts[k], self.math('MULTIPLY', odd, self.math(
+                        'SUBTRACT', mirrored, parts[k], -8), -8), -8)
+        combine = self.node("ShaderNodeCombineXYZ", -8)
+        for k in range(3):
+            self.set_or_link(combine.inputs[k], parts[k])
+        return combine.outputs[0]
 
     # -- patterns ---------------------------------------------------------------
 
@@ -209,7 +253,162 @@ class _Graph:
             b.inputs["Row Height"].default_value = p.param("brick_height")
             b.inputs["Mortar Size"].default_value = p.param("mortar")
             return b.outputs["Factor"]
+        value = self._more_patterns(p, point)
+        if value is not None:
+            return value
         raise ValueError(f"pattern {kind} cannot be used here")
+
+    # -- more of POV-Ray's patterns ------------------------------------------------
+
+    def _xyz(self, point):
+        split = self.node("ShaderNodeSeparateXYZ", -6)
+        self.link(point, split.inputs[0])
+        return split.outputs["X"], split.outputs["Y"], split.outputs["Z"]
+
+    def _clamp01(self, value):
+        out = self.math('ADD', value, 0.0)
+        out.node.use_clamp = True
+        return out
+
+    def _max(self, *values):
+        out = values[0]
+        for v in values[1:]:
+            out = self.math('MAXIMUM', out, v)
+        return out
+
+    def _min(self, *values):
+        out = values[0]
+        for v in values[1:]:
+            out = self.math('MINIMUM', out, v)
+        return out
+
+    def _edge(self, value):
+        """0 at whole numbers, 1 half way between: distance to the nearest line, doubled."""
+        f = self.math('FRACT', value)
+        return self.math('MULTIPLY', self._min(f, self.math('SUBTRACT', 1.0, f)), 2.0)
+
+    def _hex_cell(self, x, z, size):
+        """The hexagon (axial q, r) around (x, z): hexagons with corners on the x
+        axis and sides of the given size, as POV-Ray's hexagon pattern."""
+        qf = self.math('DIVIDE', self.math('MULTIPLY', x, 2 / 3), size)
+        rf = self.math('DIVIDE', self.math('ADD', self.math('MULTIPLY', x, -1 / 3),
+                                           self.math('MULTIPLY', z, math.sqrt(3) / 3)), size)
+        sf = self.math('SUBTRACT', self.math('MULTIPLY', qf, -1.0), rf)
+        rq, rr, rs = (self.math('ROUND', v) for v in (qf, rf, sf))
+        dq, dr, ds = (self.math('ABSOLUTE', self.math('SUBTRACT', a, b))
+                      for a, b in ((rq, qf), (rr, rf), (rs, sf)))
+        fix_q = self.math('MULTIPLY', self.math('GREATER_THAN', dq, dr),
+                          self.math('GREATER_THAN', dq, ds))
+        fix_r = self.math('MULTIPLY', self.math('SUBTRACT', 1.0, fix_q),
+                          self.math('GREATER_THAN', dr, ds))
+        q = self.math('ADD', rq, self.math('MULTIPLY', fix_q, self.math(
+            'SUBTRACT', self.math('SUBTRACT', self.math('MULTIPLY', rr, -1.0), rs), rq)))
+        r = self.math('ADD', rr, self.math('MULTIPLY', fix_r, self.math(
+            'SUBTRACT', self.math('SUBTRACT', self.math('MULTIPLY', rq, -1.0), rs), rr)))
+        return q, r
+
+    def _more_patterns(self, p, point):
+        kind = p.kind
+        if kind == "aoi":
+            weight = self.node("ShaderNodeLayerWeight", -6)
+            return weight.outputs["Facing"]
+        if kind == "boxed":
+            x, y, z = self._xyz(point)
+            m = self._max(*(self.math('ABSOLUTE', v) for v in (x, y, z)))
+            return self._clamp01(self.math('SUBTRACT', 1.0, m))
+        if kind == "planar":
+            _, y, _ = self._xyz(point)
+            return self._clamp01(self.math('SUBTRACT', 1.0, self.math('ABSOLUTE', y)))
+        if kind == "cells":
+            floor = self.node("ShaderNodeVectorMath", -6, operation='FLOOR')
+            self.link(point, floor.inputs[0])
+            noise = self.node("ShaderNodeTexWhiteNoise", -6, noise_dimensions='3D')
+            self.link(floor.outputs["Vector"], noise.inputs["Vector"])
+            return noise.outputs["Value"]
+        if kind == "facets":
+            v = self.node("ShaderNodeTexVoronoi", -6, feature='F1')
+            self.link(point, v.inputs["Vector"])
+            v.inputs["Scale"].default_value = 1.0 / max(p.param("size", 0.1), 1e-3)
+            return v.outputs["Distance"]
+        if kind == "quilted":
+            x, y, z = self._xyz(point)
+            m = self._max(*(self.math('SUBTRACT', 1.0, self._edge(self.math('ADD', v, 0.5)))
+                            for v in (x, y, z)))
+            return self.math('SUBTRACT', 1.0, self.math('POWER', m, 3.0))
+        if kind == "slope":
+            geo = self.node("ShaderNodeNewGeometry", -7)
+            split = self.node("ShaderNodeSeparateXYZ", -6)
+            self.link(geo.outputs["Normal"], split.inputs[0])
+            pov = self.node("ShaderNodeCombineXYZ", -6)  # Blender's z up is POV-Ray's y
+            self.link(split.outputs["X"], pov.inputs["X"])
+            self.link(split.outputs["Z"], pov.inputs["Y"])
+            self.link(split.outputs["Y"], pov.inputs["Z"])
+            d = p.param("direction", (0.0, 1.0, 0.0))
+            length = math.sqrt(sum(c * c for c in d)) or 1.0
+            facing = self.vmath('DOT_PRODUCT', pov.outputs[0], tuple(c / length for c in d))
+            return self.math('MULTIPLY', self.math('ADD', facing, 1.0), 0.5)
+        if kind in ("spiral1", "spiral2"):
+            x, _, z = self._xyz(point)
+            turns = self.math('DIVIDE', self.math('ARCTAN2', x, z), TWO_PI)
+            r = self.vmath('LENGTH', self._flat(point))
+            arms = p.param("arms", 1.0)
+            one = self._triangle(self.math('ADD', self.math('MULTIPLY', turns, arms), r))
+            if kind == "spiral1":
+                return one
+            other = self._triangle(self.math('ADD', self.math('MULTIPLY', turns, -arms), r))
+            return self.math('MULTIPLY', self.math('ADD', one, other), 0.5)
+        if kind == "hexagon":
+            x, _, z = self._xyz(point)
+            q, r = self._hex_cell(self.math('ABSOLUTE', x), self.math('ABSOLUTE', z), 1.0)
+            colour = self.math('FLOORED_MODULO', self.math('SUBTRACT', q, r), 3.0)
+            return self.math('MULTIPLY', colour, 0.5)
+        if kind == "tiling":
+            x, _, z = self._xyz(point)
+            kind_no = p.param("tiling", 1)
+            if kind_no == 2:  # hexagons
+                size = 1.0  # sides of 1, as POV-Ray's
+                q, r = self._hex_cell(x, z, size)
+                cx = self.math('MULTIPLY', q, 1.5 * size)
+                cz = self.math('MULTIPLY', self.math('ADD', r, self.math('MULTIPLY', q, 0.5)),
+                               math.sqrt(3) * size)
+                dx, dz = self.math('SUBTRACT', x, cx), self.math('SUBTRACT', z, cz)
+                dist = self._max(*(self.math('ABSOLUTE', self.math('ADD', self.math(
+                    'MULTIPLY', dx, math.cos(a)), self.math('MULTIPLY', dz, math.sin(a))))
+                    for a in (math.pi / 6, math.pi / 2, 5 * math.pi / 6)))
+                return self._clamp01(self.math('SUBTRACT', 1.0, self.math(
+                    'DIVIDE', dist, math.sqrt(3) / 2 * size)))
+            if kind_no == 3:  # triangles
+                h = math.sqrt(3) / 2
+                bands = [self._edge(self.math('DIVIDE', self.math('ADD', self.math(
+                    'MULTIPLY', x, math.cos(a)), self.math('MULTIPLY', z, math.sin(a))), h))
+                    for a in (math.pi / 2, math.pi / 6, 5 * math.pi / 6)]
+                return self._clamp01(self.math('MULTIPLY', self._min(*bands), 1.5))
+            return self._min(self._edge(x), self._edge(z))  # squares
+        if kind == "mandel":
+            x, y, _ = self._xyz(point)
+            zr, zi, count = 0.0, 0.0, 0.0
+            n = p.param("iterations", 25)
+            for _ in range(n):
+                zr2 = self.math('ADD', self.math('SUBTRACT', self.math('MULTIPLY', zr, zr),
+                                                 self.math('MULTIPLY', zi, zi)), x)
+                zi2 = self.math('ADD', self.math('MULTIPLY', self.math('MULTIPLY', zr, zi), 2.0), y)
+                # Kept in bounds: escaped points stay escaped, and nothing overflows.
+                zr = self.math('MAXIMUM', self.math('MINIMUM', zr2, 4.0), -4.0)
+                zi = self.math('MAXIMUM', self.math('MINIMUM', zi2, 4.0), -4.0)
+                inside = self.math('LESS_THAN', self.math('ADD', self.math('MULTIPLY', zr, zr),
+                                                          self.math('MULTIPLY', zi, zi)), 4.0)
+                count = inside if count == 0.0 else self.math('ADD', count, inside)
+            frac = self.math('DIVIDE', count, float(n))
+            return self.math('MULTIPLY', frac, self.math('LESS_THAN', frac, 0.999))
+        return None
+
+    def _flat(self, point):
+        split = self.node("ShaderNodeSeparateXYZ", -6)
+        self.link(point, split.inputs[0])
+        flat = self.node("ShaderNodeCombineXYZ", -6)
+        self.link(split.outputs["X"], flat.inputs["X"])
+        self.link(split.outputs["Z"], flat.inputs["Z"])
+        return flat.outputs[0]
 
     def _image(self, p):
         image = bpy.data.images.load(p.param("path"), check_existing=True)
@@ -230,6 +429,8 @@ class _Graph:
         it, last_filter and last_transmit are the pattern's filter and transmit
         sockets when its colour map has see-through stops (else None)."""
         self.last_filter = self.last_transmit = None
+        if isinstance(pigment, Pattern) and pigment.param("pigment_map"):
+            return self._pigment_map(pigment)
         if not isinstance(pigment, Pattern):
             return pigment
         if pigment.kind == "image_map":
@@ -267,8 +468,58 @@ class _Graph:
             elements.new(stop[0]).color = (1.0, 1.0, 1.0, v)
         return ramp.outputs["Alpha"]
 
+    def blend_factors(self, pattern, positions):
+        """For a map's stops: how much each one shows, as POV-Ray blends maps
+        (each next stop takes over between its position and the one before)."""
+        value = self.pattern_value(pattern)
+        factors = []
+        for prev, pos in zip(positions, positions[1:]):
+            span = max(pos - prev, 1e-6)
+            if pattern.constant:
+                f = self.math('GREATER_THAN', value, pos - 1e-6)
+            else:
+                f = self._clamp01(self.math('DIVIDE', self.math('SUBTRACT', value, prev), span))
+            factors.append(f)
+        return factors
+
+    def _pigment_map(self, pattern):
+        """pigment_map: pigments blended by the pattern."""
+        stops = pattern.param("pigment_map")
+        colors = []
+        for _, pig in stops:
+            colors.append(self.pigment(pig))
+        factors = self.blend_factors(pattern, [pos for pos, _ in stops])
+        out = colors[0]
+        for f, c in zip(factors, colors[1:]):
+            mix = self.node("ShaderNodeMix", -2, data_type='RGBA')
+            self.set_or_link(mix.inputs["Factor"], f)
+            self.set_or_link(mix.inputs[6], out)
+            self.set_or_link(mix.inputs[7], c)
+            out = mix.outputs[2]
+        self.last_filter = self.last_transmit = None
+        return out
+
+    def height(self, pattern):
+        """The bump height of a normal pattern, with its normal_map if it has one."""
+        stops = pattern.param("normal_map")
+        if not stops:
+            return self.math('MULTIPLY', self.pattern_value(pattern), 1.0)
+        heights = [self.math('MULTIPLY', self.pattern_value(n), n.amount) if n is not None
+                   else 0.0 for _, n in stops]
+        factors = self.blend_factors(pattern, [pos for pos, _ in stops])
+        out = heights[0]
+        for f, h in zip(factors, heights[1:]):
+            out = self.math('ADD', self.math('MULTIPLY', out, self.math('SUBTRACT', 1.0, f)),
+                            self.math('MULTIPLY', h, f))
+        return out
+
     def normal(self, pattern):
         bump = self.node("ShaderNodeBump", -2)
+        if pattern.param("normal_map"):
+            self.link(self.height(pattern), bump.inputs["Height"])
+            bump.inputs["Strength"].default_value = 1.0
+            bump.inputs["Distance"].default_value = BUMP_DISTANCE
+            return bump.outputs["Normal"]
         self.link(self.pattern_value(pattern), bump.inputs["Height"])
         bump.inputs["Strength"].default_value = min(max(pattern.amount, 0.0), 1.0)
         bump.inputs["Distance"].default_value = BUMP_DISTANCE * max(pattern.amount, 1.0)
@@ -388,7 +639,9 @@ def _bsdf(g, spec, bsdf):
     inp["Subsurface Weight"].default_value = f.subsurface
     inp["Subsurface Scale"].default_value = f.subsurface_radius
     inp["Thin Film Thickness"].default_value = f.irid * 1000.0
-    inp["IOR"].default_value = spec.interior.ior
+    # The interior's ior is for what bends light; other surfaces keep Blender's
+    # 1.5, which Specular IOR Level scales (an ior of 1 would give no highlights).
+    inp["IOR"].default_value = spec.interior.ior if _bends_light(spec) else 1.5
 
     normal = g.normal(normal_spec) if normal_spec is not None else None
     if normal is not None:
@@ -433,6 +686,20 @@ def _mix(g, fac, a, b):
 def _surface(g, spec, output):
     bsdf = next(n for n in g.nt.nodes if n.type == 'BSDF_PRINCIPLED')
     bsdf.location = (0, 300)
+    g.link(_shader(g, spec, bsdf), output.inputs["Surface"])
+
+
+def _shader(g, spec, bsdf=None):
+    """The surface shader of a texture; a texture_map mixes its textures' shaders."""
+    if spec.blend:
+        pattern, stops = spec.blend
+        shaders = [_shader(g, t, bsdf if i == 0 else None) for i, (_, t) in enumerate(stops)]
+        out = shaders[0]
+        for f, s in zip(g.blend_factors(pattern, [pos for pos, _ in stops]), shaders[1:]):
+            out = _mix(g, f, out, s)
+        return out
+    if bsdf is None:
+        bsdf = g.node("ShaderNodeBsdfPrincipled", 0)
     shader, color, filt, trans = _bsdf(g, spec, bsdf)
     inp = bsdf.inputs
 
@@ -442,7 +709,23 @@ def _surface(g, spec, output):
     # transmits. Without an interior(), filter alone has always meant glass.
     if _bends_light(spec):
         clear = _add_amounts(g, filt, trans)
-        g.set_or_link(inp["Transmission Weight"], clear)
+        if spec.interior.dispersion > 1.0:
+            # Dispersion: red, green and blue each bend by their own ior.
+            spread = spec.interior.dispersion ** 0.5
+            ior = spec.interior.ior
+            tint = color if not isinstance(filt, (int, float)) or filt > 0.0 else (1.0, 1.0, 1.0)
+            parts = []
+            for k, n in enumerate((ior / spread, ior, ior * spread)):
+                glass = g.node("ShaderNodeBsdfGlass", 0)
+                band = [0.0, 0.0, 0.0]
+                band[k] = 1.0
+                g.set_or_link(glass.inputs["Color"], g.vmath('MULTIPLY', tint, tuple(band), 0))
+                glass.inputs["IOR"].default_value = n
+                glass.inputs["Roughness"].default_value = 0.0
+                parts.append(glass.outputs[0])
+            shader = _mix(g, clear, shader, _add(g, parts))
+        else:
+            g.set_or_link(inp["Transmission Weight"], clear)
         # POV-Ray's roughness sizes highlights; it never frosts what is seen through.
         inp["Roughness"].default_value = min(inp["Roughness"].default_value, 0.05)
         # POV-Ray lets light through see-through shapes into their shadows.
@@ -471,7 +754,7 @@ def _surface(g, spec, output):
             g.link(surface, add.inputs[0])
             g.link(passed.outputs[0], add.inputs[1])
             shader = add.outputs[0]
-    g.link(shader, output.inputs["Surface"])
+    return shader
 
 
 def _add(g, shaders):

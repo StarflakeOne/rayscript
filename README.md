@@ -59,7 +59,12 @@ For RayScript's scene files (the scene file and the files it includes):
 - **CSG** becomes Boolean modifiers (Exact) on the first shape, with the others as cutters; `union` outside other CSG is a group of separate objects.
 - **Materials** become Principled BSDF materials; POV-Ray's patterns become shader nodes, and media become volumes.
 - **Camera, lights and background** become Blender's camera, lights and world; fog is a volume in the world.
+- **Animation**: the scene file runs again for every frame, and each shape keeps its object from frame to frame; motion blur keyframes what moves between the frames around the one rendered.
 
 ## Examples
 
-The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py`, `math_sculptures.py`, `lava_lamp.py`, `orrery.py`, `forest.py`, `pov/tower.pov`, `pov/functions.pov`, `pov/pendulum.pov` and `pov/library.pov`.
+The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py`, `math_sculptures.py`, `lava_lamp.py`, `orrery.py`, `forest.py`, `carousel.py`, `pov/tower.pov`, `pov/functions.pov`, `pov/pendulum.pov`, `pov/library.pov` and `pov/terrace.pov`.
+
+## Tests
+
+`tests/run_tests.py` builds every example and documentation scene, converts POV-Ray files and checks the converter and the animation tools. Run it with Blender's Python from the repository folder: `blender --background --factory-startup --python tests/run_tests.py`.

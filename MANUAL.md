@@ -83,7 +83,7 @@ RayScript builds its shapes for rendering: each build replaces the last, CSG is 
 - **Apply CSG** (on): each cut shape becomes one mesh. Off: the cuts stay as Boolean modifiers, and the cutting shapes are in their own collection, shown as wires, to move.
 - **Remesh Function Shapes** (off): isosurfaces, blobs and the other shapes from functions are rebuilt with quads, which are easier to edit.
 
-An animation is converted as the frame on screen.
+An animation is converted with keyframes: every frame is built once more, and each copy gets a keyframe at every frame where it moves, turns or changes size, as do the camera's lens and the lights' power and colour. Play the timeline to see the converted animation, without RayScript. Shapes that change form (not just place) keep the form of the frame on screen.
 
 ## 3. Blender in five minutes
 
@@ -269,7 +269,7 @@ A shape made once and placed many times, with `.scale()`, `.rotate()` and `.tran
 
 `animation(96)` makes the scene an animation of 96 frames, and `clock` goes from 0 to 1 over them, as in POV-Ray. RayScript runs the scene file again for every frame, so anything can move, turn, grow or change colour with `clock`. `spline()` gives smooth paths: `path = spline([(0, (-3, 1, 0)), (0.5, (0, 2, 1)), (1, (3, 1, 0))], kind="natural")`, then `sphere(path(clock), 0.5)`.
 
-Play Blender's timeline to see a quick preview of each frame. **Render** renders all of them, as numbered images or, with `render(output="film.mp4")`, as a video. Below: four frames of the orrery example.
+Play Blender's timeline to see a quick preview of each frame. **Render** renders all of them, as numbered images or, with `render(output="film.mp4")`, as a video. `render(motion_blur=0.5)` blurs what moves, as a camera with its shutter open for half a frame. Below: four frames of the orrery example.
 
 ![Four frames of an animation](docs/images/animation_frames.png)
 
@@ -300,6 +300,8 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | ![Forest](docs/images/example_forest.png) | **forest.py**: an island of hundreds of trees from three shapes, sharing their meshes |
 | ![Pendulum](docs/images/example_pendulum.png) | **pov/pendulum.pov**: a pendulum wave, animated by POV-Ray's clock, with its pendulum.ini |
 | ![Library](docs/images/example_library.png) | **pov/library.pov**: POV-Ray's metals, golds, woods, stones and glass (needs POV-Ray's include folder) |
+| ![Carousel](docs/images/example_carousel.png) | **carousel.py**: an animation with motion blur: a turning roundabout with bobbing riders |
+| ![Terrace](docs/images/example_terrace.png) | **pov/terrace.pov**: eggs and lemons (ovus, lemon), a vase blended from gold to marble (texture_map), glass that splits light (dispersion), ground fog and a rainbow |
 
 ## 7. For POV-Ray users
 
@@ -309,7 +311,7 @@ Choose a `.pov` file in the panel's file field. RayScript converts it to `<name>
 
 The converter keeps the scene's structure: `#declare` becomes a variable, `#macro` a function, `#while` and `#for` loops, `#if` and `#switch` conditions. Converted scenes follow POV-Ray's rules: lights without falloff, POV-Ray's default finish, no light bouncing between surfaces unless the scene has `radiosity`, and colours written without gamma unless it has `assumed_gamma 1.0`. `seed()` and `rand()` give POV-Ray's own numbers, so random scenes come out the same.
 
-**What to expect.** A converted scene is not identical to POV-Ray's picture, but it is a good start to build on. Shapes, camera, layout, colours and textures come out as in POV-Ray; POV-Ray and Cycles light scenes differently, so highlights, glass, metal reflections and soft light differ somewhat, and some of POV-Ray's own effects (photons, dispersion) are left out. Below, POV-Ray on the left and RayScript on the right, rendered from the same files.
+**What to expect.** A converted scene is not identical to POV-Ray's picture, but it is a good start to build on. Shapes, camera, layout, colours and textures come out as in POV-Ray; POV-Ray and Cycles light scenes differently, so glass, metal reflections and soft light differ somewhat. Photons are approximated: see-through shapes let light into their shadows instead of focusing it. Below, POV-Ray on the left and RayScript on the right, rendered from the same files.
 
 ![POV-Ray and RayScript side by side](docs/images/pov_compare.png)
 
@@ -317,15 +319,16 @@ The converter keeps the scene's structure: `#declare` becomes a variable, `#macr
 
 **Animation.** A `<name>.ini` file beside the `.pov` (as POV-Ray uses) gives the frames, clock and image size: `Initial_Frame`, `Final_Frame`, `Initial_Clock`, `Final_Clock`, `Cyclic_Animation`, `Width` and `Height`, or the same as `+KFF48` switches. `clock`, `frame_number` and `spline { }` work as in POV-Ray.
 
-What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from include files RayScript can't find are listed at the top of the converted file, and everything made from them is left out of the scene: a shape whose size or position depends on one, a loop that counts to one. A texture made from one gives the default look. Things to know:
+What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds; what is converted only nearly so gets an `# Approximated` comment. Names from include files RayScript can't find are listed at the top of the converted file, and everything made from them is left out of the scene: a shape whose size or position depends on one, a loop that counts to one. A texture made from one gives the default look. Things to know:
 
-- `isosurface`, `parametric` (with `function { }`), `blob`, `julia_fractal`, `poly`, `cubic`, `quartic`, `quadric` and `bicubic_patch` are converted. `lemon`, `ovus` and `torus_knot` aren't yet.
-- `matrix`, `transform { }` and declared transforms work. `inverse` works on planes and inside `intersection` (where it cuts); `clipped_by` doesn't yet.
-- `warp { turbulence }` works; other warps (`repeat`, `black_hole`...) don't yet.
-- Layered textures work: textures on top show where their colour maps are see-through.
+- `isosurface`, `parametric` (with `function { }`), `blob`, `julia_fractal`, `poly`, `cubic`, `quartic`, `quadric`, `bicubic_patch`, `lemon` and `ovus` are converted.
+- `matrix`, `transform { }` and declared transforms work. `inverse` works on planes and inside `intersection` (where it cuts). `clipped_by` becomes an intersection, so the cut is closed where POV-Ray leaves it open.
+- `warp { turbulence }` and `warp { repeat }` work; other warps (`black_hole`, `cylindrical`...) don't yet.
+- Layered textures, `pigment_map`, `normal_map` and `texture_map` work.
+- Ground fog, `rainbow`, `dispersion` and declared `sky_sphere`, `fog` and `rainbow` work.
 - `#include` works with a file name worked out from `#declare`s, such as `#include concat(Name, ".inc")`.
-- `#if` inside a block (a camera, a texture...) uses its first branch.
-- Patterns RayScript doesn't have yet use a similar one, with a comment. Macros it can't follow give a missing value, with a comment.
+- `#if`, `#ifdef` and `#ifndef` inside a block (a camera, a texture...) take the right branch when their condition is known while converting (numbers, and `#declare`s of numbers and strings); otherwise the first branch.
+- `torus_knot` isn't in POV-Ray itself, so it isn't converted. A few patterns (`average`, `object`, `function`...) use a similar one, with a comment. Macros it can't follow give a missing value, with a comment.
 
 ![A converted POV-Ray file](docs/images/example_tower.png)
 

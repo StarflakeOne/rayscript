@@ -92,6 +92,9 @@ def to_blender(context, apply_csg=True, remesh=False):
         if old == scene.camera:
             scene.camera = new
 
+    if builder.is_animated(scene):
+        _keyframe(scene, source, {o.as_pointer(): copies[o.name] for o in source.all_objects})
+
     # The world, without RayScript's tag
     if scene.world is not None and scene.world.get(TAG):
         world = scene.world.copy()
@@ -128,6 +131,54 @@ def to_blender(context, apply_csg=True, remesh=False):
     settings.build_on_save = False
     settings.live_preview = False
     return target.name
+
+
+def _keyframe(scene, source, copies):
+    """An animation's frames as keyframes: every frame is built again, and what
+    moves (shapes, the camera, lights) and what lights change get a keyframe at
+    each frame. Shapes keep their objects from build to build, so each copy
+    follows its own shape. Shapes that change form keep the current frame's."""
+    from . import live
+    start = scene.frame_current
+    tracks = {}   # copy -> [(frame, matrix, lens, energy, color)]
+    live._frame_building = True  # built here, not by the frame handler
+    try:
+        for f in range(scene.frame_start, scene.frame_end + 1):
+            scene.frame_set(f)
+            error = live.run_build(scene)
+            if error:
+                raise ValueError(f"Frame {f}: {error}")
+            for obj in source.all_objects:
+                new = copies.get(obj.as_pointer())
+                if new is None:
+                    continue
+                data = obj.data
+                tracks.setdefault(new, []).append((
+                    f, obj.matrix_basis.copy(),
+                    data.lens if obj.type == 'CAMERA' else None,
+                    data.energy if obj.type == 'LIGHT' else None,
+                    tuple(data.color) if obj.type == 'LIGHT' else None))
+        scene.frame_set(start)
+    finally:
+        live._frame_building = False
+    for new, steps in tracks.items():
+        first = steps[0]
+        if any(s[1] != first[1] for s in steps):
+            new.rotation_mode = 'XYZ'
+            euler = None
+            for f, m, *_ in steps:
+                loc, _, size = m.decompose()
+                # Each turn continues from the last, so spinning shapes don't jump.
+                euler = m.to_euler('XYZ', euler) if euler else m.to_euler('XYZ')
+                new.location, new.rotation_euler, new.scale = loc, euler, size
+                for path in ("location", "rotation_euler", "scale"):
+                    new.keyframe_insert(path, frame=f)
+        for k, path in ((2, "lens"), (3, "energy"), (4, "color")):
+            if first[k] is not None and any(s[k] != first[k] for s in steps):
+                for s in steps:
+                    setattr(new.data, path, s[k])
+                    new.data.keyframe_insert(path, frame=s[0])
+    scene.frame_set(start)  # the keyframed values of the current frame
 
 
 def _remesh(context, obj):

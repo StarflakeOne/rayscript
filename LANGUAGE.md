@@ -25,6 +25,8 @@ ball.translate((2, 0, 0))         # a moved copy, in the scene
 | `cylinder(base, cap, radius, open=False)` | `open=True` leaves out the end caps |
 | `cone(base, base_radius, cap, cap_radius, open=False)` | A radius of 0 makes a point |
 | `torus(major, minor)` | Around the y axis, centred on the origin |
+| `ovus(bottom_radius, top_radius, radius=None, distance=None)` | An egg, as POV-Ray's ovus: a sphere at the origin and a smaller one `distance` above it (default `bottom_radius`), joined smoothly by a curve of `radius` (default twice `bottom_radius`) |
+| `lemon(base, base_radius, cap, cap_radius, inner_radius)` | A lemon, as POV-Ray's: the inside of a spindle torus of `inner_radius` between flat ends at `base` and `cap` |
 | `plane(normal, distance)` | Infinite; the inside is the side away from the normal |
 | `disc(center, normal, radius, hole_radius=0)` | A flat disc, with a hole if `hole_radius` is given |
 | `polygon(p1, p2, p3, ...)` | A flat polygon through 3D points in one plane |
@@ -169,6 +171,8 @@ texture(
 
 With an `interior()` whose `ior` isn't 1, what is see-through bends light, as glass; with `ior=1` light passes straight through, as in POV-Ray. Light comes through see-through shapes into their shadows.
 
+`texture_map(pattern, [(position, texture), ...])` blends whole textures by a pattern, as POV-Ray's `texture_map`: `texture_map(gradient(y), [(0.45, T_Gold), (0.55, White_Marble)])`.
+
 Given a texture first, `texture()` changes only what is given: `texture(T_Gold, finish=finish(reflection=0.5))`, as `texture { T_Gold finish { ... } }`. `.scale()`, `.rotate()` and `.translate()` move a texture's patterns, and `.layered(top, ...)` puts textures on top of it, as POV-Ray's layered textures: where a top texture's colour map is see-through, the ones below show.
 
 ### Patterns
@@ -178,21 +182,32 @@ A pattern gives a value from 0 to 1 at each point. As a pigment, its `color_map`
 | Pattern | |
 |---|---|
 | `agate()` | Swirling bands |
+| `aoi()` | How squarely a surface faces the viewer: 1 straight on, 0 at the edges |
+| `boxed()` | 1 at the origin, fading to 0 at the faces of the cube from -1 to 1 |
 | `bozo()`, `spotted()` | Smooth random blobs |
 | `brick(color1, color2, brick_size=(0.75, 0.25), mortar=0.02)` | Bricks (`color2`) in mortar (`color1`), in the x-y plane |
 | `bumps(amount)` | Random bumps |
+| `cells()` | Unit cubes, each one random value |
 | `checker(color1, color2, size=1)` | Alternating cubes |
 | `crackle()` | Cells with cracks between them |
 | `dents(amount)` | Dents, as hammered metal |
+| `facets(amount, size=0.1)` | Flat facets, as cut stone (a normal) |
 | `gradient(axis)` | Bands along `axis`, repeating every unit |
 | `granite()` | Fine, sharp noise |
+| `hexagon(color1, color2, color3)` | Hexagons of side 1 in three colours, in the x-z plane |
 | `image_map(path, map_type="planar")` | An image: `"planar"` (x-y plane, 0 to 1, repeating), `"spherical"` or `"cylindrical"` (around the y axis) |
 | `leopard()` | Regular spots |
+| `mandel(iterations=25)` | The Mandelbrot set, in the x-y plane |
 | `marble()` | Bands along x; with turbulence, veins |
 | `onion()` | Shells around the origin |
+| `planar()` | 1 in the x-z plane, fading to 0 at distance 1 |
+| `quilted()` | Cubes with soft, padded edges |
 | `spherical()`, `cylindrical()` | 1 at the origin (or on the y axis), fading to 0 at distance 1; good as media density |
 | `radial(frequency=1)` | Slices around the y axis |
 | `ripples(amount, frequency=1, phase=0)` | Rings, as on water |
+| `slope(direction=(0, 1, 0))` | How much a surface faces `direction`: 1 facing it, 0 facing away |
+| `spiral1(arms=1)`, `spiral2(arms=1)` | Spirals around the y axis; `spiral2` crosses two of them |
+| `tiling(kind=1)` | Tiles with dark joints in the x-z plane: 1 squares, 2 hexagons, 3 triangles |
 | `waves(amount, frequency=1, phase=0)` | Softer rings |
 | `wood()` | Rings around the z axis |
 | `wrinkles(amount)` | Fine creases |
@@ -203,6 +218,8 @@ Every pattern also takes:
 - `turbulence=` stirs the pattern up, with `octaves=6`, `omega=0.5` and `lambda_=2` as in POV-Ray (`lambda` is a Python word, hence the `_`).
 - `scale=`, `rotate=` and `translate=` move the pattern on the shape.
 - `amount=` how strong it is as a normal.
+- `pigment_map=[(position, pigment), ...]` blends whole pigments (colours or patterns) by this pattern instead of colours, and `normal_map=[(position, pattern), ...]` blends normals, as POV-Ray's maps: `gradient(y, pigment_map=[(0.2, checker(White, Black)), (0.8, Red)])`.
+- `repeat=(2, 0, 0)` repeats the pattern every 2 units along x, as POV-Ray's `warp { repeat }`; `repeat_offset=` moves each repeat, and `repeat_flip=(1, 0, 0)` mirrors every other one along the axes given.
 
 Patterns are measured from the origin in the shape's own coordinates, as in POV-Ray, and move with the shape when it is moved.
 
@@ -212,7 +229,7 @@ Patterns are measured from the origin in the shape's own coordinates, as in POV-
 |---|---|
 | `ambient` | Glows in its own colour |
 | `diffuse` | How much of the colour is reflected (1 = all) |
-| `phong`, `phong_size` | Highlights, as in POV-Ray |
+| `phong`, `phong_size` | Highlights, as bright and as wide as POV-Ray's |
 | `roughness`, `specular` | Highlights in Blender's terms: roughness 0 (sharp) to 1 (dull), specular strength |
 | `reflection`, `reflection_roughness` | A mirror added on top, as POV-Ray's reflection |
 | `metallic` | 1: a metal, whose colour tints its reflections |
@@ -227,7 +244,7 @@ Given a finish first, `finish()` changes only what is given: `finish(F_Metal, re
 
 ### interior() and media()
 
-`interior(ior=1.45, fade_distance=0, fade_color=(0, 0, 0), media=...)`: what happens inside a transparent shape. Given an interior first, it changes only what is given. `fade_distance` and `fade_color` tint thick glass; `media` is one `media()` or a list of them.
+`interior(ior=1.45, fade_distance=0, fade_color=(0, 0, 0), media=..., dispersion=1)`: what happens inside a transparent shape. Given an interior first, it changes only what is given. `fade_distance` and `fade_color` tint thick glass; `media` is one `media()` or a list of them. `dispersion` above 1 splits light into colours, as a prism: how much more violet bends than red (try 1.02 to 1.1).
 
 `media(absorption=..., scattering=..., emission=..., eccentricity=0, density=1)`: smoke, fog and fire inside a shape, as POV-Ray's media.
 
@@ -307,13 +324,17 @@ The last of these in the file is used. Without any, the background is black, as 
 - `sky(sun=(1, 1, 1), strength=0.15)` a real daylight sky with the sun in the direction `sun`. It lights the scene by itself.
 - `environment(path, strength=1, rotation=0)` an image (an HDRI) around the scene, with the path relative to the scene file.
 
-`fog(distance, color=(0.8, 0.8, 0.8))` fades things towards the fog colour with distance, as POV-Ray's fog: at `distance`, about two thirds is fog. It works with any background but makes renders slower.
+`fog(distance, color=(0.8, 0.8, 0.8))` fades things towards the fog colour with distance, as POV-Ray's fog: at `distance`, about two thirds is fog. It works with any background but makes renders slower. `fog(distance, ground=0, altitude=0.5)` is ground fog, as POV-Ray's `fog_type 2`: full below the height `ground`, thinning above it to a quarter at `altitude` above (`up=` says which way is up). It also hazes the sky at the horizon, and renders slower still.
+
+`rainbow(direction, angle=42, width=5, color_map=...)` puts a rainbow in the sky, as POV-Ray's: a ring `angle` degrees around `direction`, the way the light travels (from the sun, past the viewer). `color_map` runs across its `width`, inside to outside; a fourth number in a colour, or `pov_color()`, is how much sky shows through.
 
 ## Rendering
 
 ```python
 render(1920, 1080, samples=256, denoise=True, transparent=False, output="renders/scene.png")
 ```
+
+`motion_blur=` blurs what moves in an animation: how long the shutter is open, in frames (0.5 is a film camera's). Shapes, lights and the camera blur; each frame is then built three times (before, at and after it), so builds take longer.
 
 `look=` sets how colours are shown: `"agx"` (Blender's default, soft highlights), `"filmic"`, `"standard"` (plain colours, as POV-Ray) or `"raw"` (no gamma, as POV-Ray scenes without `assumed_gamma`). `indirect=False` turns off light bouncing between surfaces, as POV-Ray without radiosity.
 
