@@ -11,7 +11,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import forms, geometry, language, materials, render, shading, sources, splines
+from . import forms, geometry, language, materials, povinc, render, shading, sources, splines
 
 TAG = materials.TAG
 COLLECTION_NAME = "RayScript"
@@ -93,8 +93,13 @@ class _Runner:
             self.ctx.base_dir = outer_dir
 
     def include(self, path):
-        """Run another scene file in the same namespace, as POV-Ray's #include."""
+        """Run another scene file in the same namespace, as POV-Ray's #include.
+        POV-Ray's rand.inc, math.inc, transforms.inc... are built in."""
         full = self.ctx.resolve(path)
+        builtin = os.path.basename(str(path)).lower()
+        if builtin in povinc.MODULES:
+            self.ns.update(language.tolerant(povinc.names(builtin)))
+            return
         if not os.path.isfile(full):
             raise ValueError(f"include file not found: {path}")
         self.run(full)
@@ -111,14 +116,21 @@ def _locate_error(exc, files):
     return found
 
 
-def run_file(path, texts=None):
+def run_file(path, texts=None, frame=1, animation=None, size=None):
     """Execute a scene file and return (description, files it used).
 
     texts maps file paths to editor contents that replace the files on disk.
+    frame is the frame being built; animation the scene's animation() from its
+    last build, which gives clock its value until the file calls animation().
     """
     path = os.path.abspath(path)
     ctx = language.Context()
     runner = _Runner(ctx, texts)
+    ctx.frame = frame
+    ctx.namespace = runner.ns
+    runner.ns.update(language.clock_values(animation, frame))
+    if size:
+        runner.ns.update(image_width=size[0], image_height=size[1])
     language.begin(ctx)
     try:
         runner.run(path)
@@ -355,7 +367,11 @@ def _make_camera(ctx, coll, scene):
         data.ortho_scale = spec.width
     elif spec.kind == "perspective":
         data.type = 'PERSP'
-        data.angle = math.radians(spec.angle)
+        if spec.vertical_angle:
+            data.sensor_fit = 'VERTICAL'
+            data.angle_y = math.radians(spec.vertical_angle)
+        else:
+            data.angle = math.radians(spec.angle)
     else:
         data.type = 'PANO'
         if spec.kind == "fisheye":
@@ -508,14 +524,23 @@ def _world_fog(nt, fog):
 
 
 def _world_camera_only(nt, bg):
-    """Show the background to the camera only, so it doesn't light the scene."""
+    """Show the background to the camera, and in reflections and through glass,
+    without lighting the scene, as POV-Ray's background without radiosity."""
     output = next(n for n in nt.nodes if n.type == 'OUTPUT_WORLD')
     path = nt.nodes.new("ShaderNodeLightPath")
     dark = nt.nodes.new("ShaderNodeBackground")
     mix = nt.nodes.new("ShaderNodeMixShader")
-    path.location, dark.location, mix.location = (-300, 600), (-300, 0), (100, 300)
+    lights = nt.nodes.new("ShaderNodeMath")
+    seen = nt.nodes.new("ShaderNodeMath")
+    path.location, dark.location, mix.location = (-500, 600), (-300, 0), (100, 300)
+    lights.location, seen.location = (-300, 500), (-100, 500)
     dark.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
-    nt.links.new(path.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    lights.operation, seen.operation = 'MAXIMUM', 'SUBTRACT'
+    nt.links.new(path.outputs["Is Diffuse Ray"], lights.inputs[0])
+    nt.links.new(path.outputs["Is Shadow Ray"], lights.inputs[1])
+    seen.inputs[0].default_value = 1.0
+    nt.links.new(lights.outputs[0], seen.inputs[1])
+    nt.links.new(seen.outputs[0], mix.inputs["Fac"])
     nt.links.new(dark.outputs[0], mix.inputs[1])
     nt.links.new(bg.outputs[0], mix.inputs[2])
     nt.links.new(mix.outputs[0], output.inputs["Surface"])
@@ -563,9 +588,66 @@ def _apply_render(ctx, scene, scene_file):
             r.film_transparent = spec.transparent
         if spec.look:
             scene.view_settings.view_transform = language.LOOKS[spec.look]
-    output = spec.output if spec and spec.output else os.path.splitext(scene_file)[0] + ".png"
-    r.filepath = output
-    r.image_settings.file_format = language.IMAGE_TYPES[os.path.splitext(output)[1].lower()]
+    # Light bouncing between surfaces, unless the scene asks for none.
+    scene.cycles.diffuse_bounces = 4 if (spec is None or spec.indirect) else 0
+    stem = os.path.splitext(scene_file)[0]
+    if stem.endswith("_pov"):  # a converted .pov: named after the .pov
+        stem = stem[:-4]
+    output = spec.output if spec and spec.output else stem + ".png"
+    stem, ext = os.path.splitext(output)
+    ext = ext.lower()
+    settings = r.image_settings
+    if ext in language.VIDEO_TYPES:
+        if ctx.animation is None:
+            raise SceneError("a video output needs animation()", scene_file)
+        settings.media_type = 'VIDEO'
+        r.ffmpeg.format = language.VIDEO_TYPES[ext]
+        r.ffmpeg.codec = 'H264'
+        r.ffmpeg.constant_rate_factor = 'HIGH'
+        r.filepath = stem + "_"  # Blender adds the frame range: name_0001-0060.mp4
+    else:
+        settings.media_type = 'IMAGE'
+        settings.file_format = language.IMAGE_TYPES[ext]
+        # An animation's frames are numbered: name_0001.png, name_0002.png...
+        r.filepath = stem + "_" if ctx.animation is not None else output
+
+
+# ---------------------------------------------------------------------------
+# Animation
+# ---------------------------------------------------------------------------
+
+ANIMATION_KEY = "rayscript_animation"
+
+
+def stored_animation(scene):
+    """The animation() of the scene's last build, or None."""
+    data = scene.get(ANIMATION_KEY)
+    if not data:
+        return None
+    first, last, fps, c0, c1, cyclic = data
+    return language.AnimationSpec(int(first), int(last), float(fps), (c0, c1), bool(cyclic))
+
+
+def is_animated(scene):
+    return bool(scene.get(ANIMATION_KEY))
+
+
+def _apply_animation(ctx, scene):
+    """Blender's frame range and speed from animation(); each frame is built
+    again from the scene file, as POV-Ray parses it again for every frame."""
+    spec = ctx.animation
+    if spec is None:
+        if ANIMATION_KEY in scene:
+            del scene[ANIMATION_KEY]
+        return
+    scene[ANIMATION_KEY] = [spec.first, spec.last, spec.fps, spec.clock[0], spec.clock[1],
+                            int(spec.cyclic)]
+    if (scene.frame_start, scene.frame_end) != (spec.first, spec.last):
+        scene.frame_start, scene.frame_end = spec.first, spec.last
+    fps = max(int(round(spec.fps)), 1)
+    scene.render.fps, scene.render.fps_base = fps, fps / spec.fps
+    # Rendering a frame waits while the frame's scene is built.
+    scene.render.use_lock_interface = True
 
 
 # ---------------------------------------------------------------------------
@@ -585,7 +667,10 @@ def build(path, scene, texts=None, preview=False):
     the file fails.
     """
     start = time.perf_counter()
-    ctx, files = run_file(path, texts)
+    r = scene.render
+    size = (int(r.resolution_x * r.resolution_percentage / 100),
+            int(r.resolution_y * r.resolution_percentage / 100))
+    ctx, files = run_file(path, texts, scene.frame_current, stored_animation(scene), size)
     clear(scene)
     coll, cutters = _ensure_collections(scene)
     try:
@@ -596,6 +681,7 @@ def build(path, scene, texts=None, preview=False):
         _make_camera(ctx, coll, scene)
         _make_lights(ctx, coll)
         _make_world(ctx, scene)
+        _apply_animation(ctx, scene)
     except SceneError:
         raise
     except Exception as exc:

@@ -9,7 +9,7 @@ import textwrap
 import bpy
 from bpy.props import BoolProperty, PointerProperty, StringProperty
 
-from . import builder, language, live, render
+from . import builder, language, live, povpaths, render
 
 WORKSPACE_NAME = "RayScript"
 MANUAL_URL = "https://github.com/StarflakeOne/rayscript/blob/main/MANUAL.md"
@@ -90,14 +90,18 @@ class RAYSCRIPT_OT_clear(bpy.types.Operator):
 class RAYSCRIPT_OT_render(bpy.types.Operator):
     bl_idname = "rayscript.render"
     bl_label = "Render"
-    bl_description = "Render the image and save it as the scene file's output (render() or <scene>.png)"
+    bl_description = ("Render the image (or every frame of an animation) and save it as the "
+                      "scene file's output (render() or <scene>.png)")
     bl_options = {'REGISTER'}
 
     def execute(self, context):
         if not context.scene.camera:
             self.report({'ERROR'}, "Build the scene first")
             return {'CANCELLED'}
-        bpy.ops.render.render('INVOKE_DEFAULT', write_still=True)
+        if builder.is_animated(context.scene):
+            bpy.ops.render.render('INVOKE_DEFAULT', animation=True)
+        else:
+            bpy.ops.render.render('INVOKE_DEFAULT', write_still=True)
         return {'FINISHED'}
 
 
@@ -388,10 +392,33 @@ class RAYSCRIPT_PT_main(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------------------
+# Preferences
+# ---------------------------------------------------------------------------
+
+class RAYSCRIPT_AP_preferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    pov_include_folder: StringProperty(
+        name="POV-Ray Include Folder", subtype='DIR_PATH',
+        description="POV-Ray's include folder, for its texture libraries (metals.inc, "
+                    "woods.inc, stones.inc...). Empty: found in the usual places")
+
+    def draw(self, _context):
+        col = self.layout.column()
+        col.prop(self, "pov_include_folder")
+        if not self.pov_include_folder:
+            found = povpaths.found_folders()
+            col.label(text=f"Found: {found[0]}" if found else
+                      "No POV-Ray include folder found; its texture libraries are left out",
+                      icon='CHECKMARK' if found else 'INFO')
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
 classes = (
+    RAYSCRIPT_AP_preferences,
     RAYSCRIPT_PG_settings,
     RAYSCRIPT_OT_build,
     RAYSCRIPT_OT_clear,

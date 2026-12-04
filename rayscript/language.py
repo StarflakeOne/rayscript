@@ -44,6 +44,9 @@ class Context:
         self.segments = DEFAULT_SEGMENTS
         self.falloff = "quadratic"
         self.base_dir = ""  # folder of the scene file running right now
+        self.animation = None  # AnimationSpec from animation()
+        self.frame = 1         # the frame being built
+        self.namespace = None  # the scene file's names, for clock and frame_number
 
     def resolve(self, path):
         """A path relative to the scene file that is running."""
@@ -77,6 +80,7 @@ def begin(ctx):
     global _ctx
     _ctx = ctx
     materials.set_default_finish(None)
+    materials.set_default_interior(None)
 
 
 def end():
@@ -165,6 +169,84 @@ def _scale_matrix(amount):
     return Matrix.Diagonal((*s, 1.0))
 
 
+def _pov_matrix(values):
+    """POV-Ray's matrix <12 numbers>: three rows for x, y and z, then the move."""
+    v = [float(c) for c in values]
+    if len(v) != 12:
+        raise ValueError("matrix needs 12 numbers")
+    return Matrix(((v[0], v[3], v[6], v[9]),
+                   (v[1], v[4], v[7], v[10]),
+                   (v[2], v[5], v[8], v[11]),
+                   (0.0, 0.0, 0.0, 1.0)))
+
+
+class Transform:
+    """A transformation to keep and reuse, as POV-Ray's transform { }.
+    Build it with transform().scale(...).rotate(...).translate(...)."""
+
+    def __init__(self, matrix=None):
+        self.matrix = matrix.copy() if matrix is not None else Matrix.Identity(4)
+
+    def _then(self, m):
+        return Transform(m @ self.matrix)
+
+    def translate(self, offset):
+        return self._then(Matrix.Translation(vec3(offset, "translate")))
+
+    def rotate(self, angles):
+        return self._then(_rotation_matrix(angles))
+
+    def scale(self, amount):
+        return self._then(_scale_matrix(amount))
+
+    def matrix_(self, values):
+        return self._then(_pov_matrix(values))
+
+    def transform(self, other):
+        return self._then(_transform_of(other).matrix)
+
+    def inverse(self):
+        return Transform(self.matrix.inverted_safe())
+
+    def apply(self, point):
+        """A point moved by this transformation (POV-Ray's vtransform)."""
+        p = self.matrix @ Vector((*vec3(point, "point"), 1.0))
+        return PovVector(p[:3])
+
+    def __repr__(self):
+        return "<transform>"
+
+
+def _transform_of(value):
+    if isinstance(value, Transform):
+        return value
+    raise ValueError(f"expected a transform, got {value!r}")
+
+
+def transform(*steps, scale=None, rotate=None, translate=None, matrix=None, inverse=False):
+    """A transformation: the given transforms in order, then scale, rotate,
+    translate and matrix. inverse=True undoes it."""
+    t = Transform()
+    for step in steps:
+        t = t.transform(step)
+    if scale is not None:
+        t = t.scale(scale)
+    if rotate is not None:
+        t = t.rotate(rotate)
+    if translate is not None:
+        t = t.translate(translate)
+    if matrix is not None:
+        t = t.matrix_(matrix)
+    return t.inverse() if inverse else t
+
+
+def matrix(*values):
+    """POV-Ray's matrix: 12 numbers, as a transform."""
+    if len(values) == 1:
+        values = tuple(values[0])
+    return Transform(_pov_matrix(values))
+
+
 # ---------------------------------------------------------------------------
 # Shapes
 # ---------------------------------------------------------------------------
@@ -208,6 +290,14 @@ class Shape:
             return povfuncs.Missing('scale')
         s = self._copy()
         s.matrix = _scale_matrix(amount) @ s.matrix
+        return s
+
+    def transform(self, t):
+        """Apply a transform() or matrix(), as POV-Ray's transform and matrix."""
+        if _has_missing(t):
+            return povfuncs.Missing('transform')
+        s = self._copy()
+        s.matrix = _transform_of(t).matrix @ s.matrix
         return s
 
     def with_material(self, mat):
@@ -714,6 +804,7 @@ CAMERA_TYPES = ("fisheye", "orthographic", "panoramic", "perspective", "spherica
 FALLOFFS = ("linear", "none", "quadratic")
 IMAGE_TYPES = {".exr": 'OPEN_EXR', ".jpeg": 'JPEG', ".jpg": 'JPEG', ".png": 'PNG',
                ".tif": 'TIFF', ".tiff": 'TIFF', ".webp": 'WEBP'}
+VIDEO_TYPES = {".mkv": 'MKV', ".mov": 'QUICKTIME', ".mp4": 'MPEG4'}  # H.264 video
 
 
 class CameraSpec:
@@ -722,6 +813,7 @@ class CameraSpec:
         self.location, self.look_at, self.sky = location, look_at, sky
         self.kind, self.angle, self.width = kind, angle, width
         self.aperture, self.focal_point = aperture, focal_point
+        self.vertical_angle = None
 
 
 class LightSpec:
@@ -749,10 +841,11 @@ class FogSpec:
 
 
 class RenderSpec:
-    def __init__(self, width, height, samples, denoise, transparent, output, look):
+    def __init__(self, width, height, samples, denoise, transparent, output, look,
+                 indirect=True):
         self.width, self.height, self.samples = width, height, samples
         self.denoise, self.transparent, self.output = denoise, transparent, output
-        self.look = look
+        self.look, self.indirect = look, indirect
 
 
 def _light_color(color):
@@ -775,11 +868,13 @@ def _aim(location, target, what):
 
 
 def camera(location=(0, 0, 0), look_at=(0, 0, 1), *, type="perspective", angle=None,
-           width=None, sky=(0, 1, 0), aperture=0.0, focal_point=None):
+           vertical_angle=None, width=None, sky=(0, 1, 0), aperture=0.0, focal_point=None):
     """The scene's camera; the last call wins.
 
     type: perspective, orthographic, fisheye, spherical or panoramic.
     angle: horizontal field of view (perspective, panoramic) or the fisheye's angle.
+    vertical_angle: the perspective camera's field of view from top to bottom
+    instead, so every image shape shows the same height.
     width: how much an orthographic camera sees across.
     aperture and focal_point give depth of field, as in POV-Ray.
     """
@@ -798,8 +893,12 @@ def camera(location=(0, 0, 0), look_at=(0, 0, 1), *, type="perspective", angle=N
     if aperture < 0:
         raise ValueError("aperture must be 0 or more")
     focus = vec3(focal_point, "focal_point") if focal_point is not None else None
-    _current().camera = CameraSpec(loc, target, vec3(sky, "sky"), type, angle, width,
-                                   aperture, focus)
+    spec = CameraSpec(loc, target, vec3(sky, "sky"), type, angle, width, aperture, focus)
+    if vertical_angle is not None and type == "perspective":
+        spec.vertical_angle = float(vertical_angle)
+        if not 0.0 < spec.vertical_angle < 180.0:
+            raise ValueError("vertical_angle must be between 0 and 180 degrees")
+    _current().camera = spec
 
 
 def light(location, *, color=(1, 1, 1), power=1000.0, size=0.0, falloff=None,
@@ -894,36 +993,183 @@ def fog(distance, *, color=(0.8, 0.8, 0.8)):
     _current().fog = FogSpec(_positive(distance, "distance"), _light_color(color))
 
 
-LOOKS = {"agx": 'AgX', "filmic": 'Filmic', "standard": 'Standard'}
+LOOKS = {"agx": 'AgX', "filmic": 'Filmic', "raw": 'Raw', "standard": 'Standard'}
 
 
 def render(width=None, height=None, *, samples=None, denoise=None, transparent=None,
-           output=None, look=None):
-    """Render settings. output is the image file, relative to the scene file.
-    look: "agx" (Blender's default, soft highlights), "filmic" or "standard"
-    (plain colours, as POV-Ray). Settings not given keep their values in Blender.
+           output=None, look=None, indirect=True):
+    """Render settings. output is the image file, relative to the scene file;
+    for an animation, frames are numbered after its name, or it is a video
+    (.mp4, .mov or .mkv).
+    look: "agx" (Blender's default, soft highlights), "filmic", "standard"
+    (plain colours, as POV-Ray) or "raw" (no gamma, as POV-Ray scenes without
+    assumed_gamma). indirect=False: no light bouncing between surfaces, as
+    POV-Ray without radiosity. Other settings not given keep their values in
+    Blender.
     """
     if look is not None and look not in LOOKS:
         raise ValueError(f"look must be one of {', '.join(LOOKS)}")
     out = None
     if output is not None:
         out = _current().resolve(output)
-        if os.path.splitext(out)[1].lower() not in IMAGE_TYPES:
-            raise ValueError(f"output must end in {', '.join(sorted(IMAGE_TYPES))}")
-    _current().render = RenderSpec(
+        if os.path.splitext(out)[1].lower() not in IMAGE_TYPES | VIDEO_TYPES:
+            raise ValueError("output must end in "
+                             f"{', '.join(sorted(IMAGE_TYPES | VIDEO_TYPES))}")
+    ctx = _current()
+    if ctx.namespace is not None:  # POV-Ray's image_width and image_height from here on
+        if width is not None:
+            ctx.namespace["image_width"] = int(width)
+        if height is not None:
+            ctx.namespace["image_height"] = int(height)
+    ctx.render = RenderSpec(
         int(_positive(width, "width")) if width is not None else None,
         int(_positive(height, "height")) if height is not None else None,
         int(_positive(samples, "samples")) if samples is not None else None,
         None if denoise is None else bool(denoise),
         None if transparent is None else bool(transparent),
-        out, look)
+        out, look, bool(indirect))
 
 
-def default(*, finish=None):
-    """POV-Ray's #default: the finish for every texture() that doesn't give one."""
+class AnimationSpec:
+    def __init__(self, first, last, fps, clock, cyclic):
+        self.first, self.last, self.fps = first, last, fps
+        self.clock, self.cyclic = clock, cyclic
+
+    def clock_at(self, frame):
+        """POV-Ray's clock for a frame: from the first clock value to the last."""
+        start, end = self.clock
+        steps = self.last - self.first + (1 if self.cyclic else 0)
+        if steps <= 0:
+            return start
+        return start + (frame - self.first) * (end - start) / steps
+
+
+def clock_values(spec, frame):
+    """The names POV-Ray gives a scene for one frame."""
+    if spec is None:
+        return {"clock": 0.0, "clock_delta": 0.0, "clock_on": False, "frame_number": 0,
+                "initial_clock": 0.0, "final_clock": 0.0, "initial_frame": 0,
+                "final_frame": 0}
+    frame = min(max(int(frame), spec.first), spec.last)
+    return {"clock": spec.clock_at(frame),
+            "clock_delta": spec.clock_at(spec.first + 1) - spec.clock_at(spec.first),
+            "clock_on": True, "frame_number": frame,
+            "initial_clock": spec.clock[0], "final_clock": spec.clock[1],
+            "initial_frame": spec.first, "final_frame": spec.last}
+
+
+def animation(frames, *, fps=24, clock=(0.0, 1.0), first=1, cyclic=False):
+    """Make the scene an animation of frames frames, as POV-Ray's animation
+    options. clock goes from clock[0] on the first frame to clock[1] on the
+    last (cyclic=True: the last frame stops one step short, for loops).
+    frame_number counts from first."""
+    frames = int(frames)
+    if frames < 1:
+        raise ValueError("frames must be at least 1")
+    try:
+        start, end = (float(c) for c in clock)
+    except (TypeError, ValueError):
+        raise ValueError("clock must be two numbers: (start, end)") from None
+    ctx = _current()
+    ctx.animation = AnimationSpec(int(first), int(first) + frames - 1,
+                                  _positive(fps, "fps"), (start, end), bool(cyclic))
+    if ctx.namespace is not None:  # clock and frame_number from here on
+        ctx.namespace.update(clock_values(ctx.animation, ctx.frame))
+
+
+class Spline:
+    """A path through values at given times, as POV-Ray's spline { }: call it
+    with a time to get the value there."""
+
+    def __init__(self, times, values, kind):
+        self.times, self.values, self.kind = times, values, kind
+        if kind == "natural":
+            self._second = _natural_second_derivatives(times, values)
+
+    def __call__(self, t):
+        ts, vs, kind = self.times, self.values, self.kind
+        lo = 1 if kind in ("cubic", "quadratic") and len(ts) > 3 else 0
+        hi = len(ts) - 2 if kind == "cubic" and len(ts) > 3 else len(ts) - 1
+        t = min(max(float(t), ts[lo]), ts[hi])
+        i = lo
+        while i < hi - 1 and t > ts[i + 1]:
+            i += 1
+        t0, t1 = ts[i], ts[i + 1]
+        u = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
+        a, b = vs[i], vs[i + 1]
+        if kind == "linear" or len(ts) < 3:
+            out = [x + (y - x) * u for x, y in zip(a, b)]
+        elif kind == "natural":
+            h = t1 - t0
+            m0, m1 = self._second[i], self._second[i + 1]
+            ua, ub = 1.0 - u, u
+            out = [ua * x + ub * y + ((ua ** 3 - ua) * p + (ub ** 3 - ub) * q) * h * h / 6.0
+                   for x, y, p, q in zip(a, b, m0, m1)]
+        elif kind == "quadratic":
+            prev = vs[i - 1] if i > 0 else a
+            m = [(p + x) / 2 for p, x in zip(prev, a)]
+            n = [(x + y) / 2 for x, y in zip(a, b)]
+            out = [(1 - u) ** 2 * p + 2 * (1 - u) * u * x + u * u * q for p, x, q in zip(m, a, n)]
+            out = [x + (y - x) * u for x, y in zip(a, b)] if i == 0 else out
+        else:  # cubic: through every point but the first and last, which shape it
+            p0 = vs[i - 1] if i > 0 else a
+            p3 = vs[i + 2] if i + 2 < len(vs) else b
+            u2, u3 = u * u, u * u * u
+            out = [0.5 * (2 * x + (-p + y) * u + (2 * p - 5 * x + 4 * y - q) * u2
+                          + (-p + 3 * x - 3 * y + q) * u3) for p, x, y, q in zip(p0, a, b, p3)]
+        return out[0] if self._scalar else PovVector(out)
+
+
+def _natural_second_derivatives(ts, vs):
+    n, dims = len(ts), len(vs[0])
+    out = [[0.0] * dims for _ in range(n)]
+    for d in range(dims):
+        y = [v[d] for v in vs]
+        u, m = [0.0] * n, [0.0] * n
+        for i in range(1, n - 1):
+            sig = (ts[i] - ts[i - 1]) / (ts[i + 1] - ts[i - 1])
+            p = sig * m[i - 1] + 2.0
+            m[i] = (sig - 1.0) / p
+            dy = ((y[i + 1] - y[i]) / (ts[i + 1] - ts[i])
+                  - (y[i] - y[i - 1]) / (ts[i] - ts[i - 1]))
+            u[i] = (6.0 * dy / (ts[i + 1] - ts[i - 1]) - sig * u[i - 1]) / p
+        for i in range(n - 2, -1, -1):
+            m[i] = m[i] * m[i + 1] + u[i]
+        for i in range(n):
+            out[i][d] = m[i]
+    return out
+
+
+SPLINE_KINDS = ("cubic", "linear", "natural", "quadratic")
+
+
+def spline(points, kind="linear"):
+    """A path through (time, value) points, as POV-Ray's spline: s = spline(...)
+    then s(t). Values are numbers or vectors. kind: linear, quadratic, cubic
+    (the first and last points only shape it) or natural (smooth through all)."""
+    if kind not in SPLINE_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(SPLINE_KINDS)}")
+    pts = sorted(((float(t), v) for t, v in points), key=lambda p: p[0])
+    if len(pts) < 2:
+        raise ValueError("a spline needs at least 2 points")
+    scalar = all(isinstance(v, (int, float)) for _, v in pts)
+    values = [(float(v),) if scalar else tuple(float(c) for c in v) for _, v in pts]
+    s = Spline([t for t, _ in pts], values, kind)
+    s._scalar = scalar
+    return s
+
+
+def default(*, finish=None, interior=None):
+    """POV-Ray's #default: the finish (and interior) of every texture() that
+    doesn't give one; a finish() gets what it leaves out from the default."""
     if finish is not None and not isinstance(finish, materials.Finish):
         raise ValueError("default finish must be a finish()")
-    materials.set_default_finish(finish)
+    if interior is not None and not isinstance(interior, materials.Interior):
+        raise ValueError("default interior must be an interior()")
+    if finish is not None:
+        materials.set_default_finish(finish)
+    if interior is not None:
+        materials.set_default_interior(interior)
 
 
 def settings(*, segments=None, falloff=None):
@@ -943,9 +1189,26 @@ def settings(*, segments=None, falloff=None):
 # Randomness (as POV-Ray's seed/rand)
 # ---------------------------------------------------------------------------
 
+class _PovRandom(random.Random):
+    """POV-Ray's random stream, so seed(n) and rand() give the same numbers as
+    in POV-Ray."""
+
+    def __init__(self, n):
+        self._next = int(n) & 0xFFFFFFFF
+        super().__init__(0)
+
+    def seed(self, *args, **kwargs):
+        pass  # the stream starts at its own seed
+
+    def random(self):
+        self._next = (self._next * 1812433253 + 12345) & 0xFFFFFFFF
+        return self._next / 0xFFFFFFFF
+
+
 def seed(n):
-    """A random stream; the same seed gives the same numbers on every build."""
-    return random.Random(n)
+    """A random stream; the same seed gives the same numbers on every build,
+    the same as POV-Ray's seed() and rand()."""
+    return _PovRandom(n)
 
 
 def rand(stream):
@@ -1041,8 +1304,11 @@ def namespace():
         "glass": materials.glass, "interior": materials.interior,
         "material": materials.material, "matte": materials.matte, "media": materials.media,
         "metal": materials.metal, "plastic": materials.plastic, "texture": materials.texture,
+        "pov_highlight_roughness": materials.pov_highlight_roughness,
         # Randomness and vectors (x, y, z as in POV-Ray)
         "rand": rand, "seed": seed, "vec": vec,
+        "matrix": matrix, "transform": transform,
+        "animation": animation, "spline": spline,
         "x": PovVector((1, 0, 0)), "y": PovVector((0, 1, 0)), "z": PovVector((0, 0, 1)),
     }
     ns.update(patterns.PATTERNS)          # agate, bozo, ..., wood
@@ -1053,9 +1319,16 @@ def namespace():
     ns.update(shapes_inc.shapes())        # Cube, Cylinder_Y, Hyperboloid_Y, ... as in shapes.inc
     ns["pi"], ns["tau"] = math.pi, math.tau
     ns.update(implicit.function_namespace())  # sin, cos, ..., min, max, f_noise3d: also on grids
+    ns.update(clock_values(None, 0))      # clock, frame_number... set for each frame
+    ns.update(image_width=640, image_height=480)  # set from the render size for each build
+    return tolerant(ns)
+
+
+def tolerant(ns):
+    """Names whose functions leave out what is made from a missing name."""
     # CSG leaves out missing parts itself; Missing is the placeholder.
-    keep = {"difference", "intersection", "merge", "union", "Missing"}
+    keep = {"difference", "intersection", "merge", "union", "Missing", "vec"}
     for name, value in ns.items():
-        if name not in keep and isinstance(value, types.FunctionType) and name != "vec":
+        if name not in keep and isinstance(value, types.FunctionType):
             ns[name] = _skip_missing(value)
     return ns

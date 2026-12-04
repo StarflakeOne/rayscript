@@ -78,6 +78,17 @@ class _Graph:
     def pattern_point(self, p):
         """The point a pattern is evaluated at: its transform, then turbulence."""
         point = self.pov_coords()
+        # Later transformations are undone first: the point goes back through them.
+        for op, value in reversed(p.transforms):
+            m = self.node("ShaderNodeMapping", -9, vector_type='TEXTURE')
+            self.link(point, m.inputs["Vector"])
+            if op == "scale":
+                m.inputs["Scale"].default_value = value
+            elif op == "rotate":
+                m.inputs["Rotation"].default_value = tuple(math.radians(a) for a in value)
+            else:
+                m.inputs["Location"].default_value = value
+            point = m.outputs["Vector"]
         if p.scale != (1.0, 1.0, 1.0) or p.rotate != (0.0, 0.0, 0.0) or p.translate != (0.0, 0.0, 0.0):
             m = self.node("ShaderNodeMapping", -9, vector_type='TEXTURE')
             self.link(point, m.inputs["Vector"])
@@ -156,7 +167,15 @@ class _Graph:
         if kind in ("bozo", "bumps"):
             return self._noise(point)
         if kind == "granite":
-            return self._noise(point, scale=4.0, detail=8.0, roughness=0.65)
+            # POV-Ray's granite: six octaves of |0.5 - noise|, each half as strong.
+            total = 0.0
+            for octave in range(6):
+                f = 2.0 ** octave
+                term = self.math('ABSOLUTE', self.math(
+                    'SUBTRACT', 0.5, self._noise(point, scale=4.0 * f)))
+                total = term if octave == 0 else self.math(
+                    'ADD', total, self.math('DIVIDE', term, f))
+            return total
         if kind == "wrinkles":
             return self._noise(point, scale=1.0, detail=10.0, roughness=0.7)
         if kind == "dents":
@@ -207,7 +226,10 @@ class _Graph:
         return tex.outputs["Color"]
 
     def pigment(self, pigment):
-        """A colour socket (or a plain colour) for a colour or a pattern."""
+        """A colour socket (or a plain colour) for a colour or a pattern. After
+        it, last_filter and last_transmit are the pattern's filter and transmit
+        sockets when its colour map has see-through stops (else None)."""
+        self.last_filter = self.last_transmit = None
         if not isinstance(pigment, Pattern):
             return pigment
         if pigment.kind == "image_map":
@@ -223,7 +245,27 @@ class _Graph:
         elements[0].color = (*first_color, 1.0)
         for pos, color in pigment.color_map[1:]:
             elements.new(pos).color = (*color, 1.0)
+        if pigment.clear_map:
+            # Filter and transmit along the same map, in the alpha of two more ramps.
+            self.last_filter = self._amount_ramp(pigment, 1)
+            self.last_transmit = self._amount_ramp(pigment, 2)
         return ramp.outputs["Color"]
+
+    def _amount_ramp(self, pigment, index):
+        values = [stop[index] for stop in pigment.clear_map]
+        if not any(values):
+            return None
+        ramp = self.node("ShaderNodeValToRGB", -3)
+        self.link(self.pattern_value(pigment), ramp.inputs["Fac"])
+        ramp.color_ramp.interpolation = 'CONSTANT' if pigment.constant else 'LINEAR'
+        elements = ramp.color_ramp.elements
+        while len(elements) > 1:
+            elements.remove(elements[-1])
+        elements[0].position = pigment.clear_map[0][0]
+        elements[0].color = (1.0, 1.0, 1.0, values[0])
+        for stop, v in zip(pigment.clear_map[1:], values[1:]):
+            elements.new(stop[0]).color = (1.0, 1.0, 1.0, v)
+        return ramp.outputs["Alpha"]
 
     def normal(self, pattern):
         bump = self.node("ShaderNodeBump", -2)
@@ -243,56 +285,192 @@ class _Graph:
 # Building a material
 # ---------------------------------------------------------------------------
 
-def _surface(g, spec, output):
-    nt = g.nt
-    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
-    bsdf.location = (0, 300)
-    f = spec.finish
-    inp = bsdf.inputs
+def _amounts(g, spec):
+    """(filter, transmit) of a texture: its own plus its colour map's, each a
+    number or a socket. Call right after g.pigment(spec.pigment)."""
+    out = []
+    for fixed, socket in ((spec.filter, g.last_filter), (spec.transmit, g.last_transmit)):
+        if socket is None:
+            out.append(min(fixed, 1.0))
+        else:
+            total = g.math('ADD', socket, fixed)
+            total.node.use_clamp = True
+            out.append(total)
+    return tuple(out)
 
+
+def _add_amounts(g, a, b):
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return min(a + b, 1.0)
+    total = g.math('ADD', a, b)
+    total.node.use_clamp = True
+    return total
+
+
+def _gray(g, amount):
+    """A number (or float socket) as a grey colour."""
+    if isinstance(amount, (int, float)):
+        return (amount, amount, amount)
+    combine = g.node("ShaderNodeCombineXYZ", -1)
+    for k in range(3):
+        g.link(amount, combine.inputs[k])
+    return combine.outputs[0]
+
+
+def _times(g, color, amount, column=-1):
+    """A colour (socket or tuple) times a number or a float socket."""
+    if isinstance(color, tuple) and isinstance(amount, (int, float)):
+        return tuple(c * amount for c in color)
+    return g.vmath('SCALE', color, amount, column)
+
+
+def _composite(g, spec):
+    """POV-Ray's layered textures: each layer lights its own colour; where it
+    filters, the layers below show through tinted by its colour, and where it
+    transmits they show unchanged. Diffuse and ambient light add up linearly,
+    so the layers combine into one diffuse colour and one glow colour.
+    Returns (diffuse colour, glow colour, filter, transmit, top texture)."""
     color = g.pigment(spec.pigment)
-    base = color
-    if f.diffuse != 1.0:
-        base = g.vmath('SCALE', color, f.diffuse, -1) if not isinstance(color, tuple) \
-            else tuple(c * f.diffuse for c in color)
-    g.set_or_link(inp["Base Color"], base)
+    filt, trans = _amounts(g, spec)
+    diffuse = _times(g, color, spec.finish.diffuse)
+    glow = _times(g, color, spec.finish.ambient)
+    top = spec
+    for layer in spec.layers:
+        c = g.pigment(layer.pigment)
+        f, t = _amounts(g, layer)
+        opacity = g.math('SUBTRACT', 1.0, _add_amounts(g, f, t))
+        # What passes from below: tinted by filter, plain by transmit.
+        tint = g.vmath('ADD', _times(g, c, f), _gray(g, t), -1)
+        diffuse = g.vmath('ADD', g.vmath('MULTIPLY', diffuse, tint, -1),
+                          _times(g, c, g.math('MULTIPLY', opacity, layer.finish.diffuse)), -1)
+        glow = g.vmath('ADD', g.vmath('MULTIPLY', glow, tint, -1),
+                       _times(g, c, g.math('MULTIPLY', opacity, layer.finish.ambient)), -1)
+        top = layer
+    return diffuse, glow, filt, trans, top
+
+
+def _bsdf(g, spec, bsdf):
+    """The Principled BSDF of a texture (with its layers). Returns
+    (shader socket, colour, filter, transmit)."""
+    inp = bsdf.inputs
+    if spec.layers:
+        base, glow, filt, trans, top = _composite(g, spec)
+        color = base
+        g.set_or_link(inp["Base Color"], base)
+        g.set_or_link(inp["Emission Color"], glow)
+        inp["Emission Strength"].default_value = 1.0
+        f = top.finish
+        normal_spec = next((t.normal for t in reversed((spec,) + spec.layers)
+                            if t.normal is not None), None)
+    else:
+        f = spec.finish
+        color = g.pigment(spec.pigment)
+        filt, trans = _amounts(g, spec)
+        # Glass that bends light is tinted by its own colour, however little it
+        # scatters light.
+        g.set_or_link(inp["Base Color"], _times(g, color, f.diffuse)
+                      if f.diffuse != 1.0 and not _is_glass(spec) else color)
+        if spec.emission_strength > 0.0:
+            inp["Emission Color"].default_value = (*spec.emission, 1.0)
+            inp["Emission Strength"].default_value = spec.emission_strength
+        elif f.ambient > 0.0:
+            g.set_or_link(inp["Emission Color"], color)
+            inp["Emission Strength"].default_value = f.ambient
+        normal_spec = spec.normal
 
     inp["Roughness"].default_value = f.roughness
     inp["Specular IOR Level"].default_value = f.specular
     inp["Metallic"].default_value = f.metallic
+    if f.tinted > 0.0:  # POV-Ray's metallic: highlights in the surface colour
+        g.set_or_link(inp["Specular Tint"], color)
     inp["Coat Weight"].default_value = f.coat
     inp["Sheen Weight"].default_value = f.sheen
     inp["Subsurface Weight"].default_value = f.subsurface
     inp["Subsurface Scale"].default_value = f.subsurface_radius
     inp["Thin Film Thickness"].default_value = f.irid * 1000.0
     inp["IOR"].default_value = spec.interior.ior
-    inp["Transmission Weight"].default_value = spec.filter
-    inp["Alpha"].default_value = 1.0 - spec.transmit
 
-    if spec.emission_strength > 0.0:
-        inp["Emission Color"].default_value = (*spec.emission, 1.0)
-        inp["Emission Strength"].default_value = spec.emission_strength
-    elif f.ambient > 0.0:
-        g.set_or_link(inp["Emission Color"], color)
-        inp["Emission Strength"].default_value = f.ambient
-
-    normal = g.normal(spec.normal) if spec.normal is not None else None
+    normal = g.normal(normal_spec) if normal_spec is not None else None
     if normal is not None:
         g.link(normal, inp["Normal"])
         g.link(normal, inp["Coat Normal"])
 
     shader = bsdf.outputs[0]
     if f.reflection > 0.0:
+        # POV-Ray adds the reflection on top of the surface's own light.
         glossy = g.node("ShaderNodeBsdfGlossy", 0)
-        g.set_or_link(glossy.inputs["Color"], color if f.metallic else (1.0, 1.0, 1.0))
+        tint = color if (f.metallic or f.tinted) else (1.0, 1.0, 1.0)
+        g.set_or_link(glossy.inputs["Color"], _times(g, tint, f.reflection, 0))
         glossy.inputs["Roughness"].default_value = f.reflection_roughness
         if normal is not None:
             g.link(normal, glossy.inputs["Normal"])
-        mix = g.node("ShaderNodeMixShader", 1)
-        mix.inputs["Fac"].default_value = f.reflection
-        g.link(shader, mix.inputs[1])
-        g.link(glossy.outputs[0], mix.inputs[2])
-        shader = mix.outputs[0]
+        add = g.node("ShaderNodeAddShader", 1)
+        g.link(shader, add.inputs[0])
+        g.link(glossy.outputs[0], add.inputs[1])
+        shader = add.outputs[0]
+    return shader, color, filt, trans
+
+
+def _bends_light(spec):
+    """An interior() whose ior bends light: see-through parts are glass."""
+    inner = spec.interior
+    return inner.explicit and abs(inner.ior - 1.0) > 1e-6
+
+
+def _is_glass(spec):
+    # Without an interior(), filter alone has always meant glass in RayScript.
+    return _bends_light(spec) or (not spec.interior.explicit and spec.filter > 0.0)
+
+
+def _mix(g, fac, a, b):
+    mix = g.node("ShaderNodeMixShader", 2)
+    g.set_or_link(mix.inputs["Fac"], fac)
+    g.link(a, mix.inputs[1])
+    g.link(b, mix.inputs[2])
+    return mix.outputs[0]
+
+
+def _surface(g, spec, output):
+    bsdf = next(n for n in g.nt.nodes if n.type == 'BSDF_PRINCIPLED')
+    bsdf.location = (0, 300)
+    shader, color, filt, trans = _bsdf(g, spec, bsdf)
+    inp = bsdf.inputs
+
+    # See-through. With an interior() whose ior bends light, filter and transmit
+    # are glass, as in POV-Ray. With one whose ior is 1, light passes straight
+    # through: tinted by the colour where it filters, unchanged where it
+    # transmits. Without an interior(), filter alone has always meant glass.
+    if _bends_light(spec):
+        clear = _add_amounts(g, filt, trans)
+        g.set_or_link(inp["Transmission Weight"], clear)
+        # POV-Ray's roughness sizes highlights; it never frosts what is seen through.
+        inp["Roughness"].default_value = min(inp["Roughness"].default_value, 0.05)
+        # POV-Ray lets light through see-through shapes into their shadows.
+        transparent = g.node("ShaderNodeBsdfTransparent", 1)
+        tinted = not isinstance(filt, (int, float)) or filt > 0.0
+        g.set_or_link(transparent.inputs["Color"], color if tinted else (1.0, 1.0, 1.0))
+        path = g.node("ShaderNodeLightPath", 0)
+        through = g.math('MULTIPLY', path.outputs["Is Shadow Ray"], clear, 1)
+        shader = _mix(g, through, shader, transparent.outputs[0])
+    elif _is_glass(spec):
+        g.set_or_link(inp["Transmission Weight"], filt)
+        g.set_or_link(inp["Alpha"], 1.0 - trans if isinstance(trans, (int, float))
+                      else g.math('SUBTRACT', 1.0, trans))
+    else:
+        clear = _add_amounts(g, filt, trans)
+        if not (isinstance(clear, (int, float)) and clear <= 0.0):
+            # The surface shows by 1 - (filter + transmit); what is behind comes
+            # through by colour x filter + transmit.
+            blocked = g.node("ShaderNodeBsdfTransparent", 1)
+            blocked.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+            surface = _mix(g, clear, shader, blocked.outputs[0])
+            passed = g.node("ShaderNodeBsdfTransparent", 1)
+            g.set_or_link(passed.inputs["Color"],
+                          g.vmath('ADD', _times(g, color, filt), _gray(g, trans), 1))
+            add = g.node("ShaderNodeAddShader", 2)
+            g.link(surface, add.inputs[0])
+            g.link(passed.outputs[0], add.inputs[1])
+            shader = add.outputs[0]
     g.link(shader, output.inputs["Surface"])
 
 

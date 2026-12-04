@@ -156,9 +156,13 @@ texture(
 | `filter` | 0 to 1: transparent and tinted by the pigment, as glass (POV-Ray's `filter`) |
 | `transmit` | 0 to 1: transparent without tint (POV-Ray's `transmit`) |
 
+With an `interior()` whose `ior` isn't 1, what is see-through bends light, as glass; with `ior=1` light passes straight through, as in POV-Ray. Light comes through see-through shapes into their shadows.
+
+Given a texture first, `texture()` changes only what is given: `texture(T_Gold, finish=finish(reflection=0.5))`, as `texture { T_Gold finish { ... } }`. `.scale()`, `.rotate()` and `.translate()` move a texture's patterns, and `.layered(top, ...)` puts textures on top of it, as POV-Ray's layered textures: where a top texture's colour map is see-through, the ones below show.
+
 ### Patterns
 
-A pattern gives a value from 0 to 1 at each point. As a pigment, its `color_map` turns that into colour; as a normal, it gives bumps.
+A pattern gives a value from 0 to 1 at each point. As a pigment, its `color_map` turns that into colour; as a normal, it gives bumps. A `color_map` entry can be `(position, colour, transmit)` or `(position, colour, filter, transmit)` to make that part see-through, and `pov_color(colour, filter, transmit)` is a colour that keeps its filter and transmit, as POV-Ray's `rgbf` and `rgbt`. `pigment(P_Name, color_map=...)` changes a pattern's colour map or turbulence, and `.moved("scale", 2)` adds one more transformation after its own.
 
 | Pattern | |
 |---|---|
@@ -199,8 +203,12 @@ Patterns are measured from the origin in the shape's own coordinates, as in POV-
 | `diffuse` | How much of the colour is reflected (1 = all) |
 | `phong`, `phong_size` | Highlights, as in POV-Ray |
 | `roughness`, `specular` | Highlights in Blender's terms: roughness 0 (sharp) to 1 (dull), specular strength |
-| `reflection`, `reflection_roughness` | A mirror on top, as POV-Ray's reflection |
-| `metallic` | 1: the colour tints reflections, as metal |
+| `reflection`, `reflection_roughness` | A mirror added on top, as POV-Ray's reflection |
+| `metallic` | 1: a metal, whose colour tints its reflections |
+| `tinted` | Highlights and reflections take the colour, as POV-Ray's `metallic` |
+| `brilliance` | Above 1, light falls off faster towards the edges, as in POV-Ray |
+
+Given a finish first, `finish()` changes only what is given: `finish(F_Metal, reflection=0.5)`.
 | `coat` | Clear lacquer |
 | `irid` | Soap-bubble colours: the thickness of the film, 0 to 1 |
 | `subsurface`, `subsurface_radius` | Light goes in and scatters, as in wax, marble and skin |
@@ -208,7 +216,7 @@ Patterns are measured from the origin in the shape's own coordinates, as in POV-
 
 ### interior() and media()
 
-`interior(ior=1.45, fade_distance=0, fade_color=(0, 0, 0), media=...)`: what happens inside a transparent shape. `fade_distance` and `fade_color` tint thick glass; `media` is one `media()` or a list of them.
+`interior(ior=1.45, fade_distance=0, fade_color=(0, 0, 0), media=...)`: what happens inside a transparent shape. Given an interior first, it changes only what is given. `fade_distance` and `fade_color` tint thick glass; `media` is one `media()` or a list of them.
 
 `media(absorption=..., scattering=..., emission=..., eccentricity=0, density=1)`: smoke, fog and fire inside a shape, as POV-Ray's media.
 
@@ -246,6 +254,7 @@ The last `camera()` in the file is used.
 |---|---|
 | `type` | `"perspective"` (default), `"orthographic"`, `"fisheye"`, `"spherical"` (all around, for 360° images) or `"panoramic"` (cylindrical) |
 | `angle` | Horizontal field of view in degrees (perspective, panoramic), or how wide a fisheye sees (default 180) |
+| `vertical_angle` | The perspective camera's field of view from top to bottom instead, so every image shape shows the same height |
 | `width` | How much an orthographic camera sees across (default 10) |
 | `sky` | Which way is up (default `(0, 1, 0)`) |
 | `aperture` | Depth of field, as in POV-Ray: the size of the lens opening. 0 (default) is sharp everywhere; larger blurs more |
@@ -295,26 +304,52 @@ The last of these in the file is used. Without any, the background is black, as 
 render(1920, 1080, samples=256, denoise=True, transparent=False, output="renders/scene.png")
 ```
 
-`look=` sets how colours are shown: `"agx"` (Blender's default, soft highlights), `"filmic"` or `"standard"` (plain colours, as POV-Ray).
+`look=` sets how colours are shown: `"agx"` (Blender's default, soft highlights), `"filmic"`, `"standard"` (plain colours, as POV-Ray) or `"raw"` (no gamma, as POV-Ray scenes without `assumed_gamma`). `indirect=False` turns off light bouncing between surfaces, as POV-Ray without radiosity.
 
-All arguments can be left out; what isn't given keeps its value in Blender. `output` is relative to the scene file, and its ending picks the format: `.png`, `.jpg`, `.exr`, `.tif` or `.webp`. Without it, **Render** saves next to the scene file with the same name and `.png`. `transparent=True` leaves the background transparent.
+All arguments can be left out; what isn't given keeps its value in Blender. `output` is relative to the scene file, and its ending picks the format: `.png`, `.jpg`, `.exr`, `.tif` or `.webp`, or for an animation `.mp4`, `.mov` or `.mkv` (H.264 video). Without it, **Render** saves next to the scene file with the same name and `.png`; an animation's frames are numbered, as `scene_0001.png`. `transparent=True` leaves the background transparent.
+
+## Animation
+
+```python
+animation(48, fps=24)                      # 48 frames; clock goes from 0 to 1
+sphere((0, 1, 0), 0.5).translate((4 * clock, 0, 0))
+```
+
+`animation(frames, fps=24, clock=(0, 1), first=1, cyclic=False)` makes the scene an animation, as POV-Ray's animation options. The scene file is run again for every frame, as POV-Ray parses its scene again, with these names set for that frame:
+
+| Name | |
+|---|---|
+| `clock` | From `clock[0]` on the first frame to `clock[1]` on the last. With `cyclic=True` the last frame stops one step short, so a loop doesn't show the same picture twice |
+| `frame_number` | The frame, counting from `first` |
+| `clock_delta` | How much `clock` grows from one frame to the next |
+| `initial_clock`, `final_clock`, `initial_frame`, `final_frame` | The animation's limits |
+| `clock_on` | `True` in an animation |
+
+Play the timeline to see a quick preview of each frame. **Render** renders every frame. Without `animation()`, `clock` is 0.
+
+`spline(points, kind="linear")` is a path through `(time, value)` points, as POV-Ray's `spline`: `path = spline([(0, (0, 1, 0)), (1, (4, 2, 1))], kind="natural")`, then `path(clock)`. Values are numbers or vectors. `kind` is `"linear"`, `"quadratic"`, `"cubic"` (the first and last points only shape the curve) or `"natural"` (smooth through every point).
 
 RayScript always renders with Cycles, on the GPU when there is one (Metal on Mac; OptiX, CUDA or HIP on Windows and Linux).
 
 ## Other
 
 - `settings(segments=64, falloff="quadratic")` the default smoothness of round shapes and the default falloff of lights.
-- `default(finish=finish(...))` the finish of every `texture()` that doesn't give one, as POV-Ray's `#default`.
+- `default(finish=finish(...), interior=interior(...))` the finish and interior of every `texture()` that doesn't give one, as POV-Ray's `#default`. A `finish()` takes what it leaves out from the default finish.
+- `transform(scale=..., rotate=..., translate=...)` keeps a transformation to reuse, as POV-Ray's `transform { }`: `t = transform().scale(2).rotate((0, 45, 0))`, then `shape.transform(t)`. `matrix(12 numbers)` is POV-Ray's `matrix`, and `t.inverse()` undoes a transform.
 - `include("other.py")` runs another scene file here (relative to this one), as POV-Ray's `#include`. Its names become available.
-- `r = seed(42)` and `rand(r)` give numbers from 0 to 1, the same on every build, as POV-Ray's `seed` and `rand`.
+- `r = seed(42)` and `rand(r)` give numbers from 0 to 1, the same on every build and the same as POV-Ray's `seed` and `rand`.
 - `vec(1, 2, 3)` is a vector you can do maths with; `x`, `y` and `z` are the unit vectors, as in POV-Ray: `translate=2 * y`. As in POV-Ray, a number counts as that number on every axis (`1 - vec(0.2, 0.5, 0.8)`), and `*` and `/` work axis by axis; use `vdot` for the dot product.
 - `pi`, `sin`, `cos`, `tan`, `sqrt`, `radians` and the rest of Python's `math` are there without importing.
 - POV-Ray's functions: `frange(start, end, step=1)` (as `#for`, end included), `vrotate(v, angles)`, `vaxis_rotate(v, axis, angle)`, `vlength`, `vnormalize`, `vdot`, `vcross`, `select(a, b, c, d)`, `mod` and `ln`.
 - A single number where a vector is expected means that number on every axis, as in POV-Ray: `scale=2`, `box(0, 1)`.
 
+## POV-Ray's include files
+
+`include("rand.inc")` gives the names of POV-Ray's `rand.inc` (RRand, SRand, VRand, Rand_Gauss and the other distributions), and the same works for `math.inc`, `transforms.inc` (Shear_Trans, Reorient_Trans, Point_At_Trans, Spline_Trans...), `strings.inc`, `consts.inc`, `arrays.inc` and `functions.inc`: RayScript has them built in. Colours from `colors.inc`, the textures of `textures.inc` and the shapes of `shapes.inc` are always there.
+
 ## POV-Ray files
 
-Choose a `.pov` file in the panel and RayScript converts it to a `_pov.py` file beside it, then builds that. Saving the `.pov` converts it again. See the manual for what is converted.
+Choose a `.pov` file in the panel and RayScript converts it to a `_pov.py` file beside it, then builds that. Saving the `.pov` converts it again. POV-Ray's texture libraries (`metals.inc`, `woods.inc`, `stones.inc`, `glass.inc`...) come from POV-Ray's own include folder: the one in RayScript's preferences, or one found where POV-Ray is usually installed. See the manual for what is converted.
 
 ## Errors
 

@@ -11,7 +11,7 @@ import traceback
 
 import bpy
 
-from . import builder, povconvert
+from . import builder, povconvert, povpaths
 
 POLL_SECONDS = 0.25
 IDLE_SECONDS = 0.5
@@ -116,7 +116,9 @@ def run_build(scene, preview=False):
         if path.lower().endswith((".pov", ".inc")):
             # POV-Ray files are converted to a .py beside them, which is then built.
             try:
-                target, pov_files = povconvert.convert_file(path, texts)
+                target, pov_files = povconvert.convert_file(
+                    path, texts, library=povpaths.include_folders(),
+                    cache=povpaths.cache_folder())
             except povconvert.PovError as exc:
                 raise builder.SceneError(exc.message, getattr(exc, "file", path), exc.line,
                                          files={path}) from None
@@ -146,6 +148,8 @@ def reset():
 # ---------------------------------------------------------------------------
 
 def _tick():
+    if bpy.app.is_job_running('RENDER'):
+        return  # never change the scene while it renders
     scene = bpy.context.scene
     settings = scene.rayscript if scene else None
     if not settings or not settings.file:
@@ -190,9 +194,29 @@ def _on_load(_dummy):
     reset()
 
 
+_frame_building = False
+
+
+@bpy.app.handlers.persistent
+def _on_frame(scene, _depsgraph=None):
+    """Build the frame of an animated scene, as POV-Ray parses its scene again
+    for every frame: a quick preview while playing, full quality to render."""
+    global _frame_building
+    if _frame_building or not scene.rayscript.file or not builder.is_animated(scene):
+        return
+    _frame_building = True
+    try:
+        run_build(scene, preview=not bpy.app.is_job_running('RENDER'))
+    except Exception:
+        traceback.print_exc()
+    finally:
+        _frame_building = False
+
+
 def register():
     bpy.app.timers.register(_timer, first_interval=POLL_SECONDS, persistent=True)
     bpy.app.handlers.load_post.append(_on_load)
+    bpy.app.handlers.frame_change_pre.append(_on_frame)
 
 
 def unregister():
@@ -200,3 +224,5 @@ def unregister():
         bpy.app.timers.unregister(_timer)
     if _on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load)
+    if _on_frame in bpy.app.handlers.frame_change_pre:
+        bpy.app.handlers.frame_change_pre.remove(_on_frame)

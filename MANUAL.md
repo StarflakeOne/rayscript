@@ -35,7 +35,7 @@ In Blender, press **N** over the 3D Viewport to open the sidebar and pick the **
 |---|---|
 | **Scene file** | The Python file to build. Choosing one builds it |
 | **Build Scene** | Runs the file and rebuilds everything. The trash button removes what RayScript built |
-| **Render** | Renders the image and saves it: where the scene's `render()` says, or next to the scene file as `<name>.png` |
+| **Render** | Renders the image and saves it: where the scene's `render()` says, or next to the scene file as `<name>.png`. An animation renders every frame |
 | **Copy Camera** | Copies the camera's position as a `camera()` line, ready to paste into the scene |
 | **Open Workspace** | The scene file in the Text Editor on the left, the rendered camera view on the right |
 | **Manual** | Opens this manual |
@@ -43,6 +43,8 @@ In Blender, press **N** over the 3D Viewport to open the sidebar and pick the **
 | **Live Preview** | While you type in Blender's Text Editor, rebuild a quick preview each time you pause |
 
 Below the buttons RayScript shows how many objects it built and how long it took, or the error.
+
+RayScript's preferences (Edit → Preferences → Add-ons → RayScript) have one setting: **POV-Ray Include Folder**, for POV-Ray's texture libraries (see chapter 7). Left empty, RayScript looks where POV-Ray is usually installed.
 
 ### Writing in Blender's Text Editor
 
@@ -247,6 +249,14 @@ And ready-made textures by the names of POV-Ray's `textures.inc`:
 
 `light`, `spotlight`, `area_light` and `sun`. Lights fade with distance as in reality unless you give `falloff="none"`, which makes them behave as POV-Ray's lights do. Shapes can be left out of shadows, the camera or reflections with `no_shadow`, `no_image` and `no_reflection`.
 
+### Animation
+
+`animation(96)` makes the scene an animation of 96 frames, and `clock` goes from 0 to 1 over them, as in POV-Ray. RayScript runs the scene file again for every frame, so anything can move, turn, grow or change colour with `clock`. `spline()` gives smooth paths: `path = spline([(0, (-3, 1, 0)), (0.5, (0, 2, 1)), (1, (3, 1, 0))], kind="natural")`, then `sphere(path(clock), 0.5)`.
+
+Play Blender's timeline to see a quick preview of each frame. **Render** renders all of them, as numbered images or, with `render(output="film.mp4")`, as a video. Below: four frames of the orrery example.
+
+![Four frames of an animation](docs/images/animation_frames.png)
+
 ## 6. Examples
 
 The [examples](examples) folder has complete scenes. Each one shows something RayScript can do.
@@ -270,6 +280,9 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | ![Lava lamp](docs/images/example_lava_lamp.png) | **lava_lamp.py**: glowing blobs in a lava lamp, rendered upright |
 | ![Tower](docs/images/example_tower.png) | **pov/tower.pov**: a POV-Ray file, converted by RayScript |
 | ![Functions](docs/images/example_functions.png) | **pov/functions.pov**: POV-Ray's isosurface, blob, julia_fractal and quartic, converted |
+| ![Orrery](docs/images/example_orrery.png) | **orrery.py**: an animation: planets circle a glowing sun, a comet and the camera follow splines |
+| ![Pendulum](docs/images/example_pendulum.png) | **pov/pendulum.pov**: a pendulum wave, animated by POV-Ray's clock, with its pendulum.ini |
+| ![Library](docs/images/example_library.png) | **pov/library.pov**: POV-Ray's metals, golds, woods, stones and glass (needs POV-Ray's include folder) |
 
 ## 7. For POV-Ray users
 
@@ -277,17 +290,25 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 
 Choose a `.pov` file in the panel's file field. RayScript converts it to `<name>_pov.py` beside it (and each `.inc` file it includes to `<name>_inc.py`), then builds that. Saving the `.pov` converts and builds it again, so you can keep working in POV-Ray's language; or continue in the converted file, which is plain RayScript.
 
-The converter keeps the scene's structure: `#declare` becomes a variable, `#macro` a function, `#while` and `#for` loops, `#if` and `#switch` conditions. Converted scenes use POV-Ray's look: lights without falloff, POV-Ray's default finish and plain colours (`render(look="standard")`).
+The converter keeps the scene's structure: `#declare` becomes a variable, `#macro` a function, `#while` and `#for` loops, `#if` and `#switch` conditions. Converted scenes follow POV-Ray's rules: lights without falloff, POV-Ray's default finish, no light bouncing between surfaces unless the scene has `radiosity`, and colours written without gamma unless it has `assumed_gamma 1.0`. `seed()` and `rand()` give POV-Ray's own numbers, so random scenes come out the same.
 
-What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from POV-Ray include files that RayScript doesn't have are listed at the top of the converted file, and everything made from them is left out of the scene: a shape whose size or position depends on one, a loop that counts to one. A texture made from one gives the default look. Things to know:
+**What to expect.** A converted scene is not identical to POV-Ray's picture, but it is a good start to build on. Shapes, camera, layout, colours and textures come out as in POV-Ray; POV-Ray and Cycles light scenes differently, so highlights, glass, metal reflections and soft light differ somewhat, and some of POV-Ray's own effects (photons, dispersion) are left out. Below, POV-Ray on the left and RayScript on the right, rendered from the same files.
 
-- `colors.inc`, `textures.inc` and `shapes.inc` are built in. Other standard include files (`metals.inc`, `woods.inc`...) aren't yet.
-- `isosurface`, `parametric` (with `function { }` and POV-Ray's `f_sphere`, `f_torus`, `f_rounded_box` and `f_noise3d`), `blob`, `julia_fractal`, `poly`, `cubic`, `quartic`, `quadric` and `bicubic_patch` are converted. `lemon`, `ovus` and `torus_knot` aren't yet.
-- `inverse` works on planes and inside `intersection` (where it cuts); `clipped_by`, `matrix` and `warp` don't yet.
+![POV-Ray and RayScript side by side](docs/images/pov_compare.png)
+
+**Include files.** RayScript has `colors.inc`, `shapes.inc`, `textures.inc`, `rand.inc`, `math.inc`, `transforms.inc`, `strings.inc`, `consts.inc`, `arrays.inc` and `functions.inc` built in. POV-Ray's texture libraries (`metals.inc`, `golds.inc`, `woods.inc`, `stones.inc`, `glass.inc`, `skies.inc`...) are converted from POV-Ray's own include folder: install POV-Ray, or choose its include folder in RayScript's preferences. When that folder is there, RayScript also uses POV-Ray's own `textures.inc`. The conversions are kept, not written into POV-Ray's folder.
+
+**Animation.** A `<name>.ini` file beside the `.pov` (as POV-Ray uses) gives the frames, clock and image size: `Initial_Frame`, `Final_Frame`, `Initial_Clock`, `Final_Clock`, `Cyclic_Animation`, `Width` and `Height`, or the same as `+KFF48` switches. `clock`, `frame_number` and `spline { }` work as in POV-Ray.
+
+What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from include files RayScript can't find are listed at the top of the converted file, and everything made from them is left out of the scene: a shape whose size or position depends on one, a loop that counts to one. A texture made from one gives the default look. Things to know:
+
+- `isosurface`, `parametric` (with `function { }`), `blob`, `julia_fractal`, `poly`, `cubic`, `quartic`, `quadric` and `bicubic_patch` are converted. `lemon`, `ovus` and `torus_knot` aren't yet.
+- `matrix`, `transform { }` and declared transforms work. `inverse` works on planes and inside `intersection` (where it cuts); `clipped_by` doesn't yet.
+- `warp { turbulence }` works; other warps (`repeat`, `black_hole`...) don't yet.
+- Layered textures work: textures on top show where their colour maps are see-through.
 - `#include` works with a file name worked out from `#declare`s, such as `#include concat(Name, ".inc")`.
 - `#if` inside a block (a camera, a texture...) uses its first branch.
-- A `color_map` with filter or transmit gives the pattern their average.
-- Patterns RayScript doesn't have yet use a similar one, with a comment.
+- Patterns RayScript doesn't have yet use a similar one, with a comment. Macros it can't follow give a missing value, with a comment.
 
 ![A converted POV-Ray file](docs/images/example_tower.png)
 

@@ -1,5 +1,41 @@
 # Release Notes
 
+## 0.7.0
+
+Animation, POV-Ray's include files, and converted scenes much closer to POV-Ray.
+
+### Animation
+- **animation()**: frames, fps, clock range and cyclic loops, as POV-Ray's animation options.
+- **clock**, **frame_number**, **clock_delta** and the other animation names, as in POV-Ray. The scene file runs again for every frame.
+- **spline()**: linear, quadratic, cubic and natural paths through timed points, as POV-Ray's spline.
+- Playing the timeline previews each frame; **Render** renders every frame, as numbered images or as an .mp4, .mov or .mkv video.
+
+### POV-Ray files
+- **Built-in include files**: rand.inc, math.inc, transforms.inc, strings.inc, consts.inc, arrays.inc and functions.inc.
+- **POV-Ray's texture libraries** (metals.inc, golds.inc, woods.inc, stones.inc, glass.inc and the rest) are converted from POV-Ray's own include folder: found where POV-Ray is installed, or chosen in RayScript's new preferences.
+- **Animation**: a .ini file beside the .pov gives the frames, clock and image size; clock and spline { } are converted.
+- **transform { }**, **matrix**, declared transforms, **warp { turbulence }**, layered textures, declared colour maps, interiors and finishes with changes, and see-through rgbf and rgbt colours.
+- Closer to POV-Ray's look: its random numbers, its camera framing, its gamma and lighting rules, glass that bends light only with an ior, reflections added on top, its highlight sizes, brilliance, metallic highlights and granite.
+- Macros and blocks the converter can't follow no longer stop the conversion.
+
+### Language
+- **transform()** and **matrix()**, and .transform() on shapes.
+- **texture()**, **finish()** and **interior()** take a declared one to change; textures can be moved and layered.
+- Colour maps with filter and transmit, and **pov_color()**.
+- **camera(vertical_angle=...)**, **render(look="raw", indirect=False)** and **image_width** and **image_height**.
+- default(finish=...) now fills in what a finish leaves out, as POV-Ray's #default.
+- **seed()** and **rand()** give POV-Ray's own numbers. Scenes that use them come out differently than before.
+- Glass lets light through into its shadows, and reflection is added on top of the surface, as in POV-Ray.
+
+### Examples
+- **orrery.py**: an animation with splines.
+- **pov/pendulum.pov** with pendulum.ini: a POV-Ray animation.
+- **pov/library.pov**: POV-Ray's texture libraries.
+- The manual has a POV-Ray comparison and an animation section.
+
+### Next
+- Speed: instancing and rebuilding only what changed, Convert to Blender, and Uninstall and Remove from File in the preferences (0.8.0).
+
 ## 0.6.1
 
 More POV-Ray files convert and build.

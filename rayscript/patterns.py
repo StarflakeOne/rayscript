@@ -6,7 +6,7 @@ plain descriptions; shading.py turns them into Cycles nodes.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 BLACK = (0.0, 0.0, 0.0)
 WHITE = (1.0, 1.0, 1.0)
@@ -21,6 +21,28 @@ IMAGE_MAPS = ("cylindrical", "planar", "spherical")
 
 def _srgb_to_linear(c):
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+class PovColor(tuple):
+    """A colour (r, g, b) that also has POV-Ray's filter and transmit, as a
+    declared rgbf or rgbt colour. c[3] is the filter and c[4] the transmit."""
+
+    def __new__(cls, rgb, filter=0.0, transmit=0.0):
+        self = super().__new__(cls, (float(c) for c in tuple(rgb)[:3]))
+        self.filter, self.transmit = float(filter), float(transmit)
+        return self
+
+    def __getitem__(self, index):
+        if index == 3:
+            return self.filter
+        if index == 4:
+            return self.transmit
+        return super().__getitem__(index)
+
+
+def pov_color(rgb, filter=0.0, transmit=0.0):
+    """A colour with filter and transmit, as POV-Ray's rgbf, rgbt and rgbft."""
+    return PovColor(parse_color(rgb), filter, transmit)
 
 
 def parse_color(value):
@@ -69,6 +91,18 @@ class Pattern:
     rotate: tuple = (0.0, 0.0, 0.0)
     translate: tuple = (0.0, 0.0, 0.0)
     amount: float = 0.5                # strength when used as a normal
+    transforms: tuple = ()             # more ("scale"|"rotate"|"translate", xyz), in order
+    clear_map: tuple = ()              # (position, filter, transmit) per colour map stop
+
+    def moved(self, op, value):
+        """The pattern with one more transformation ("scale", "rotate" or
+        "translate") after its own, as a second transform in POV-Ray."""
+        v = _vec3(value, op)
+        if op == "scale" and any(abs(c) < 1e-12 for c in v):
+            raise ValueError("pattern scale must not be 0")
+        if op not in ("scale", "rotate", "translate"):
+            raise ValueError(f"unknown transformation {op}")
+        return replace(self, transforms=self.transforms + ((op, v),))
 
     def param(self, name, default=None):
         return dict(self.params).get(name, default)
@@ -90,18 +124,32 @@ def _vec3(value, what):
 
 
 def _color_map(color_map):
+    return _color_map_parts(color_map)[0]
+
+
+def _color_map_parts(color_map):
+    """(stops, clear): the colour map's (position, colour) stops and, when any
+    stop is see-through, (position, filter, transmit) for each, as in POV-Ray's
+    color_map. An entry is (position, colour), (position, colour, transmit) or
+    (position, colour, filter, transmit)."""
     if color_map is None:
-        return DEFAULT_COLOR_MAP
+        return DEFAULT_COLOR_MAP, ()
     stops = []
     for item in color_map:
         try:
-            pos, color = item
+            pos, color, *rest = item
         except (TypeError, ValueError):
             raise ValueError("color_map entries must be (position, colour)") from None
-        stops.append((min(max(float(pos), 0.0), 1.0), parse_color(color)))
+        amounts = [min(max(float(v), 0.0), 1.0) for v in rest[:2]]
+        if not amounts and isinstance(color, PovColor):
+            amounts = [color.filter, color.transmit]
+        filt, trans = (0.0, amounts[0]) if len(amounts) == 1 else (tuple(amounts) or (0.0, 0.0))
+        stops.append((min(max(float(pos), 0.0), 1.0), parse_color(color), filt, trans))
     if not stops:
         raise ValueError("color_map needs at least one colour")
-    return tuple(sorted(stops))
+    stops.sort(key=lambda st: st[0])
+    clear = tuple((p, f, t) for p, _, f, t in stops) if any(f or t for *_, f, t in stops) else ()
+    return tuple((p, col) for p, col, _, _ in stops), clear
 
 
 def _pattern(kind, color_map=None, *, turbulence=0.0, octaves=6, omega=0.5, lambda_=2.0,
@@ -109,8 +157,9 @@ def _pattern(kind, color_map=None, *, turbulence=0.0, octaves=6, omega=0.5, lamb
              constant=False, **params):
     if any(abs(c) < 1e-12 for c in _vec3(scale, "scale")):
         raise ValueError("pattern scale must not be 0")
+    stops, clear = _color_map_parts(color_map)
     return Pattern(
-        kind=kind, params=tuple(sorted(params.items())), color_map=_color_map(color_map),
+        kind=kind, params=tuple(sorted(params.items())), color_map=stops, clear_map=clear,
         constant=constant, turbulence=max(float(turbulence), 0.0), octaves=max(int(octaves), 1),
         omega=float(omega), lambda_=float(lambda_), scale=_vec3(scale, "scale"),
         rotate=_vec3(rotate, "rotate"), translate=_vec3(translate, "translate"),
@@ -246,7 +295,28 @@ def wrinkles(amount=0.5, **kw):
     return _pattern("wrinkles", kw.pop("color_map", None), amount=amount, **kw)
 
 
+def pigment(base, *, color_map=None, turbulence=None, octaves=None, omega=None,
+            lambda_=None, **_ignored):
+    """A declared pattern with changes, as pigment { P_Name color_map { ... } }
+    in POV-Ray. A plain colour stays as it is."""
+    if not isinstance(base, Pattern):
+        return base
+    changes = {}
+    if color_map is not None:
+        changes["color_map"], changes["clear_map"] = _color_map_parts(color_map)
+    if turbulence is not None:
+        changes["turbulence"] = max(float(turbulence), 0.0)
+    if octaves is not None:
+        changes["octaves"] = max(int(octaves), 1)
+    if omega is not None:
+        changes["omega"] = float(omega)
+    if lambda_ is not None:
+        changes["lambda_"] = float(lambda_)
+    return replace(base, **changes)
+
+
 PATTERNS = {
+    "pigment": pigment, "pov_color": pov_color,
     "agate": agate, "bozo": bozo, "brick": brick, "bumps": bumps, "checker": checker,
     "crackle": crackle, "cylindrical": cylindrical, "dents": dents, "gradient": gradient,
     "granite": granite, "image_map": image_map, "leopard": leopard, "marble": marble,

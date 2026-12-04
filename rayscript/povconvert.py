@@ -10,11 +10,17 @@ import keyword
 import os
 import re
 
+from . import povinc
+
 POV_LIGHT_POWER = 39.478  # 4 pi^2: a falloff-free light this strong lights white to 1
 GENERATED = "# Converted from {name} by RayScript."
+RENDER_LINE = "render()  # set after conversion"
 
 # Include files whose names RayScript already has, or that need nothing.
 BUILT_IN_INCLUDES = {"colors.inc", "shapes.inc", "textures.inc"}
+# Built in, but POV-Ray's own file is used when its include folder is found:
+# RayScript's textures.inc is a selection made to look good in Cycles.
+LIBRARY_FIRST = {"textures.inc"}
 STANDARD_INCLUDES = {
     "arrays.inc", "chars.inc", "consts.inc", "debug.inc", "finish.inc", "functions.inc",
     "glass.inc", "glass_old.inc", "golds.inc", "logo.inc", "math.inc", "metals.inc",
@@ -29,6 +35,9 @@ SHAPES = {"bicubic_patch", "blob", "box", "cone", "cubic", "cylinder", "disc", "
           "poly", "polygon", "polynomial", "prism", "quadric", "quartic", "smooth_triangle",
           "sor", "sphere", "sphere_sweep", "superellipsoid", "text", "torus", "triangle"}
 CSG = {"difference", "intersection", "merge", "union"}
+FINISH_WORDS = {"ambient", "brilliance", "conserve_energy", "crand", "diffuse", "emission",
+                "fresnel", "irid", "metallic", "phong", "phong_size", "reflection",
+                "reflection_exponent", "refraction", "roughness", "specular", "subsurface"}
 UNSUPPORTED_SHAPES = {"lemon", "ovus", "torus_knot"}
 PATTERNS = {"agate", "bozo", "brick", "bumps", "checker", "crackle", "cylindrical", "dents",
             "gradient", "granite", "image_map", "leopard", "marble", "onion", "radial",
@@ -48,11 +57,11 @@ FUNCTIONS = {"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "pow"
 COMPONENTS = {"x": 0, "u": 0, "red": 0, "y": 1, "v": 1, "green": 1, "z": 2, "blue": 2,
               "t": 3, "filter": 3, "transmit": 4, "gray": None}
 CONSTANTS = {"pi": "pi", "true": "True", "yes": "True", "on": "True", "false": "False",
-             "no": "False", "off": "False", "clock": "clock", "image_width": "640",
-             "image_height": "480", "x": "x", "y": "y", "z": "z", "t": "vec(0, 0, 0, 1)",
-             "u": "(1, 0)", "v": "(0, 1)", "clock_on": "False", "frame_number": "0",
-             "initial_frame": "0", "final_frame": "0", "initial_clock": "0",
-             "final_clock": "0", "clock_delta": "0", "version": "3.7"}
+             "no": "False", "off": "False", "clock": "clock", "image_width": "image_width",
+             "image_height": "image_height", "x": "x", "y": "y", "z": "z", "t": "vec(0, 0, 0, 1)",
+             "u": "(1, 0)", "v": "(0, 1)", "clock_on": "clock_on", "frame_number": "frame_number",
+             "initial_frame": "initial_frame", "final_frame": "final_frame", "initial_clock": "initial_clock",
+             "final_clock": "final_clock", "clock_delta": "clock_delta", "version": "3.7"}
 SPLINE_WORDS = {"linear_spline": "linear", "quadratic_spline": "quadratic",
                 "cubic_spline": "cubic", "bezier_spline": "bezier", "b_spline": "b_spline",
                 "natural_spline": "cubic"}
@@ -124,20 +133,28 @@ class _Look:
         self.interior = None
         self.filter = None
         self.transmit = None
+        self.moves = []         # transformations of the texture, in order
+        self.layers = []        # textures on top of this one
 
     def empty(self):
         return not any((self.name, self.pigment, self.normal, self.finish, self.interior,
                         self.filter, self.transmit))
 
     def expr(self):
-        if self.name and not any((self.pigment, self.normal, self.finish, self.interior)):
-            return self.name
-        args = [self.pigment or "White"]
-        for key in ("normal", "finish", "interior", "filter", "transmit"):
-            value = getattr(self, key)
-            if value:
-                args.append(f"{key}={value}")
-        return f"texture({', '.join(args)})"
+        changes = [(k, getattr(self, k)) for k in ("normal", "finish", "interior", "filter",
+                                                     "transmit") if getattr(self, k)]
+        if self.name and not self.pigment:
+            # A declared texture or material, perhaps with changes
+            expr = self.name if not changes else (
+                f"texture({self.name}, " + ", ".join(f"{k}={v}" for k, v in changes) + ")")
+        else:
+            args = [self.pigment or "White"] + [f"{k}={v}" for k, v in changes]
+            expr = f"texture({', '.join(args)})"
+        for op, value in self.moves:
+            expr += f".{op}({value})"
+        if self.layers:
+            expr += f".layered({', '.join(self.layers)})"
+        return expr
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +167,8 @@ def _pov_str(value):
 
 
 class Converter:
-    def __init__(self, text, source_name, include_resolver=None, include_names=None):
+    def __init__(self, text, source_name, include_resolver=None, include_names=None,
+                 output=None):
         self.tokens = tokenize(text)
         self.pos = 0
         self.lines = []
@@ -161,10 +179,15 @@ class Converter:
         self.include_resolver = include_resolver or (lambda name: None)
         self.includes = []        # (pov include path, converted .py name)
         self.include_names = include_names or (lambda path: set())
+        self.output = output      # where an included file's conversion goes
+        self.folder = None        # the folder of the file being converted
         self.imported = set()     # names declared by the included files
         self.unsupported = 0
         self.fn_params = []       # variables of the function being converted
         self.constants = {}       # #declared numbers and strings, for #include names
+        self.ini = {}             # animation and size from the scene's .ini file
+        self.gamma = None         # global_settings' assumed_gamma
+        self.radiosity = False    # global_settings has radiosity
 
     # -- token helpers --------------------------------------------------------
 
@@ -262,11 +285,30 @@ class Converter:
             self.emit("")
             self.emit("# POV-Ray's lights, finish and colours")
             self.emit('settings(falloff="none")')
-            self.emit("default(finish=finish(ambient=0.1, diffuse=0.6))")
-            self.emit('render(look="standard")')
+            self.emit("default(finish=finish(ambient=0.1, diffuse=0.6), interior=interior(ior=1))")
+            self.emit(RENDER_LINE)
+            self.emit("background(Black, lighting=False)")
         self.emit("")
         header = len(self.lines)
         self.statements(())
+        if name.lower().endswith(".pov"):
+            # Without assumed_gamma 1 POV-Ray writes colours without gamma; without
+            # radiosity, light doesn't bounce between surfaces.
+            look = "standard" if self.gamma == 1.0 else "raw"
+            args = [f'look="{look}"'] + ([] if self.radiosity else ["indirect=False"])
+            ini = self.ini
+            if "width" in ini and "height" in ini:
+                args = [str(ini["width"]), str(ini["height"])] + args
+            lines = [f"render({', '.join(args)})"]
+            if "final_frame" in ini:
+                first = int(ini.get("initial_frame", 1))
+                frames = int(ini["final_frame"]) - first + 1
+                clock = (ini.get("initial_clock", 0.0), ini.get("final_clock", 1.0))
+                extra = ", cyclic=True" if ini.get("cyclic_animation") else ""
+                lines.append(f"animation({frames}, first={first}, clock={clock}{extra})"
+                             f"  # from {ini['file']}")
+            i = self.lines.index(RENDER_LINE)
+            self.lines[i:i + 1] = lines
         missing = self.missing_names()
         if missing:
             block = ["# Names from POV-Ray include files that RayScript doesn't have yet;",
@@ -301,7 +343,7 @@ class Converter:
             if line.lstrip().startswith("def "):
                 inside = line[line.index("(") + 1:line.rindex(")")]
                 declared.update(p.strip() for p in inside.split(",") if p.strip())
-            code = re.sub(r'"(?:[^"\\]|\\.)*"', "", line)
+            code = re.sub(r'"(?:[^"\\]|\\.)*"', "", line).split("#")[0]
             for m in re.finditer(r"(?<![.\w])([A-Za-z_]\w*)", code):
                 if not re.match(r"\s*=(?!=)", code[m.end():]):  # not an assignment
                     used.add(m.group(1))
@@ -401,8 +443,15 @@ class Converter:
             else:
                 self.expect("(")
                 name = py_name(self.next().value)
+                index = ""
+                while self.accept("["):
+                    index += f"[int({self.expression()})]"
+                    self.expect("]")
                 self.expect(")")
-                cond = f"{'' if d == '#ifdef' else 'not '}'{name}' in globals()"
+                if index:  # an array element: defined when it has been set
+                    cond = f"{name}{index} {'is not' if d == '#ifdef' else 'is'} None"
+                else:
+                    cond = f"{'' if d == '#ifdef' else 'not '}'{name}' in globals()"
             self.emit(f"if {cond}:")
             self.block(("#else", "#elseif", "#end"))
             while True:
@@ -448,10 +497,14 @@ class Converter:
         return e
 
     def declare(self, line):
+        while self.at("deprecated", "once"):  # #declare deprecated once "message" Name = ...
+            self.next()
+            if self.peek().kind == "str":
+                self.next()
         name = py_name(self.next().value)
         target = name
-        if self.accept("["):
-            target = f"{name}[int({self.expression()})]"
+        while self.accept("["):
+            target = f"{target}[int({self.expression()})]"
             self.expect("]")
         self.expect("=")
         value = self.value()
@@ -490,6 +543,8 @@ class Converter:
             self.next()
             look = _Look()
             (self.texture_block if v == "texture" else self.material_block)(look)
+            if v == "texture":
+                self.texture_layers(look)
             return look.expr()
         if v == "pigment":
             self.next()
@@ -507,16 +562,28 @@ class Converter:
         if v == "media":
             self.next()
             return self.media_block()
-        if v in ("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "srgb"):
-            rgb, _, _ = self.color()
+        if v in ("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "srgb", "srgbf", "srgbt",
+                 "srgbft"):
+            rgb, filt, trans = self.color()
+            if filt or trans:  # a see-through colour keeps its filter and transmit
+                return f"pov_color({rgb}, {filt or 0}, {trans or 0})"
             return rgb
         if v == "array":
             return self.array()
         if v == "function":
             self.next()
             return self.function()
-        if v in ("camera", "light_source", "transform", "spline", "density",
-                 "color_map", "colour_map", "pigment_map", "normal_map", "slope_map",
+        if v in ("color_map", "colour_map"):
+            self.next()
+            return self.color_map()
+        if v == "transform":
+            self.next()
+            return self.transform_value()
+        if v == "spline":
+            self.next()
+            return self.spline_block(t.line)
+        if v in ("camera", "light_source", "density",
+                 "pigment_map", "normal_map", "slope_map",
                  "texture_map", "density_map", "fog", "rainbow", "sky_sphere"):
             self.next()
             if self.at("{"):
@@ -582,17 +649,46 @@ class Converter:
         kind = self.macro_kind()
         self.macros[name] = kind
         self.emit(f"def {name}({', '.join(params)}):")
+        start, mark, notes, line = self.pos, len(self.lines), self.unsupported, self.peek().line
         self.indent += 1
-        if kind == "shapes":
-            self.emit("_shapes = []")
-        self.collect.append(kind == "shapes")
-        self.statements(("#end",))
-        self.collect.pop()
-        if kind == "shapes":
-            self.emit("return _shapes")
+        try:
+            if kind == "shapes":
+                self.emit("_shapes = []")
+            self.collect.append(kind == "shapes")
+            try:
+                self.statements(("#end",))
+            finally:
+                self.collect.pop()
+            if kind == "shapes":
+                self.emit("return _shapes")
+        except PovError:
+            # A macro RayScript can't follow (one that gives part of a pattern...):
+            # it gives a missing value, and the rest of the file still converts.
+            del self.lines[mark:]
+            self.unsupported = notes
+            self.pos = start
+            self.skip_to_end()
+            self.note(f"the macro {name}", line)
+            self.emit(f'return Missing("{name}")')
         self.indent -= 1
         self.expect("#end")
         self.emit("")
+
+    def skip_to_end(self):
+        """Skip to the #end that closes the directive we are in (not past it)."""
+        depth = 0
+        while True:
+            t = self.peek()
+            if t.kind == "eof":
+                return
+            if t.kind == "dir" and t.value in ("#macro", "#while", "#for", "#if", "#ifdef",
+                                               "#ifndef", "#switch"):
+                depth += 1
+            elif t.kind == "dir" and t.value == "#end":
+                if depth == 0:
+                    return
+                depth -= 1
+            self.next()
 
     def macro_kind(self):
         """Look ahead: does the macro make objects or give a value?"""
@@ -649,14 +745,24 @@ class Converter:
                 self.note(f"#include {expr} (the file name can't be worked out)", line)
                 return
         base = os.path.basename(name).lower()
-        if base in BUILT_IN_INCLUDES:
-            self.emit(f"# {name}: built into RayScript")
+        if base in povinc.MODULES:
+            self.emit(f'include("{base}")  # built into RayScript')
+            self.imported |= set(povinc.names(base))
             return
         path = self.include_resolver(name)
+        if base in BUILT_IN_INCLUDES and not (base in LIBRARY_FIRST and path):
+            self.emit(f"# {name}: built into RayScript")
+            return
         if path:
             py = converted_name(path)
             self.includes.append((path, py))
             self.imported |= self.include_names(path)
+            if self.output and self.folder:
+                target = self.output(path)
+                rel = os.path.relpath(target, self.folder)
+                # Beside the scene: a relative path; in the cache: a full one.
+                py = (target if rel.startswith("..") or os.path.isabs(rel) else rel)
+                py = py.replace("\\", "/")
             self.emit(f'include("{py}")')
         elif base in STANDARD_INCLUDES:
             self.emit(f"# {name}: POV-Ray's standard include; names from it may be missing")
@@ -771,14 +877,26 @@ class Converter:
             return f"({e})"
         if self.accept("<"):
             parts = [self.expression(no_gt=True)]
-            while self.accept(","):
+            while not self.accept(">"):  # commas are optional, as in POV-Ray: < -1 0 0 >
+                self.accept(",")
                 parts.append(self.expression(no_gt=True))
-            self.expect(">")
             return f"({', '.join(parts)})" if len(parts) == 2 else f"vec({', '.join(parts)})"
         if t.value in ("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "srgb", "srgbf",
                        "srgbt", "srgbft", "red", "green", "blue"):
             rgb, _, _ = self.color()
             return rgb
+        if t.value == "function":  # a function as a value, as a macro can give
+            self.next()
+            return self.function()
+        if t.kind == "id" and self.peek(1).value == "{" and t.value not in self.macros:
+            # A block RayScript can't use as a value here (a pigment_pattern...)
+            self.next()
+            self.skip_block()
+            self.note(f"{t.value} {{ }} as a value", t.line)
+            return f'Missing("{t.value}")'
+        if t.value in ("pigment", "texture", "normal", "finish", "interior", "material") \
+                and self.peek(1).value == "{":
+            return self.value()
         if t.kind != "id":
             raise PovError(f"unexpected '{t.value or 'end of file'}' in an expression", t.line)
         self.next()
@@ -811,7 +929,11 @@ class Converter:
         if name == "div":
             return f"int(({args[0]}) / ({args[1]}))"
         if name == "str":
-            return f"str({args[0]})"
+            return f"pov_str({joined})" if len(args) > 1 else f"str({args[0]})"
+        if name == "vstr":
+            return f"vstr({joined})"
+        if name == "dimensions":
+            return f"pov_dimensions({args[0]})"
         if name == "concat":
             return " + ".join(f"str({a})" for a in args)
         if name == "strlen":
@@ -936,6 +1058,73 @@ class Converter:
             expr += f".{op}({value})"
         return expr
 
+    def spline_block(self, line):
+        """spline { [kind] time, value ... } as spline([(time, value), ...], kind)."""
+        self.expect("{")
+        kind, points, base = "linear", [], None
+        kinds = {"linear_spline": "linear", "quadratic_spline": "quadratic",
+                 "cubic_spline": "cubic", "natural_spline": "natural"}
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.peek()
+            if t.value in kinds:
+                self.next()
+                kind = kinds[t.value]
+                continue
+            if t.value in ("tension", "continuity", "bias", "sor_spline", "akima_spline",
+                           "tcb_spline"):
+                self.next()
+                if self.peek().kind == "num":
+                    self.next()
+                self.note(f"{t.value} in spline (using a cubic spline)", line)
+                kind = "cubic"
+                continue
+            if t.kind == "id" and self.peek(1).value not in (",", "(") and not points:
+                base = py_name(self.next().value)  # a copy of a declared spline
+                continue
+            time = self.expression()
+            self.accept(",")
+            value = self.expression()
+            self.accept(",")
+            points.append(f"({time}, {value})")
+        if base and not points:
+            return base
+        if base:
+            self.note("a spline that extends another", line)
+        return f'spline([{", ".join(points)}], kind="{kind}")'
+
+    def transform_value(self):
+        """After the word transform: a { block } or a declared transform (or a
+        macro giving one), as a RayScript transform()."""
+        if not self.at("{"):
+            return self.expression()
+        self.expect("{")
+        expr = "transform()"
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.peek()
+            v = t.value
+            if v in ("translate", "rotate", "scale"):
+                self.next()
+                expr += f".{v}({self.vector()})"
+            elif v == "matrix":
+                self.next()
+                expr += f".transform(matrix({self.expression()}))"
+            elif v == "transform":
+                self.next()
+                expr += f".transform({self.transform_value()})"
+            elif v == "inverse":
+                self.next()
+                expr += ".inverse()"
+            elif t.kind == "id":
+                expr += f".transform({self.expression()})"
+            else:
+                self.next()
+                self.note(f"{v} in transform", t.line)
+        return expr
+
     def modifier(self, transforms, look, flags, extra, kind):
         t = self.peek()
         v = t.value
@@ -944,24 +1133,14 @@ class Converter:
             transforms.append((v, self.vector()))
         elif v == "matrix":
             self.next()
-            self.expression()
-            self.note("matrix", t.line)
+            transforms.append(("transform", f"matrix({self.expression()})"))
         elif v == "transform":
             self.next()
-            if self.at("{"):
-                self.expect("{")
-                while not self.accept("}"):
-                    op = self.next().value
-                    if op in ("translate", "rotate", "scale"):
-                        transforms.append((op, self.vector()))
-                    else:
-                        self.skip_block() if self.at("{") else self.expression()
-            else:
-                self.next()
-                self.note("a declared transform", t.line)
+            transforms.append(("transform", self.transform_value()))
         elif v == "texture":
             self.next()
             self.texture_block(look)
+            self.texture_layers(look)
         elif v == "material":
             self.next()
             self.material_block(look)
@@ -1367,12 +1546,22 @@ class Converter:
             elif v == "finish":
                 look.finish = self.finish_block()
             elif v in ("translate", "rotate", "scale"):
-                self.expression()
+                look.moves.append((v, self.expression()))
+            elif v == "interior":
+                look.interior = self.interior_block()
             elif t.kind == "id" and not self.at("{"):
                 look.name = py_name(v)
             else:
                 self.skip_block()
                 self.note(f"{v} in texture", t.line)
+
+    def texture_layers(self, look):
+        """Textures layered on top of the first, as .layered(...)."""
+        while self.at("texture") and self.peek(1).value == "{":
+            self.next()
+            top = _Look()
+            self.texture_block(top)
+            look.layers.append(top.expr())
 
     def material_block(self, look):
         self.expect("{")
@@ -1404,34 +1593,69 @@ class Converter:
             kw["lambda_" if v == "lambda" else v] = value
         elif v in ("scale", "rotate", "translate"):
             self.next()
-            value = self.expression()
-            if v in kw:
-                self.note(f"a second {v} in a pattern", t.line)
-            else:
-                kw[v] = value
+            kw.setdefault("_moves", []).append((v, self.expression()))  # in the order written
+        elif v == "warp":
+            self.next()
+            self.warp(kw, t.line)
+        elif v == "agate_turb":
+            self.next()
+            kw["turbulence"] = self.expression()
         elif v in ("ramp_wave", "triangle_wave", "sine_wave", "scallop_wave", "cubic_wave",
                    "poly_wave", "noise_generator"):
             self.next()
             if self.peek().kind == "num":
                 self.next()
-        elif v in ("warp", "pigment_map", "normal_map", "slope_map", "density_map", "quick_color",
+        elif v in ("pigment_map", "normal_map", "slope_map", "density_map", "quick_color",
                    "quick_colour"):
             self.next()
             if v.startswith("quick_col"):
                 self.color()
             else:
                 self.skip_block()
-                if v == "warp":
-                    self.note("warp", t.line)
         else:
             return False
         return True
 
+    def warp(self, kw, line):
+        """warp { turbulence ... }: as the pattern's turbulence. Other warps aren't
+        supported yet."""
+        self.expect("{")
+        kind = None
+        while not self.accept("}"):
+            t = self.next()
+            w = t.value
+            if w in ("turbulence", "octaves", "omega", "lambda"):
+                value = self.expression()
+                if w == "turbulence":
+                    kind = kind or "turbulence"
+                    if value.startswith("vec("):
+                        value = f"{value}[0]"
+                    if "turbulence" in kw:
+                        value = f"max({kw['turbulence']}, {value})"
+                kw["lambda_" if w == "lambda" else w] = value
+            elif t.kind == "id" and kind is None:
+                kind = w
+                if w not in ("repeat", "black_hole", "displace", "cylindrical", "spherical",
+                             "toroidal", "planar", "cubic"):
+                    continue
+                self.note(f"warp {{ {w} }}", line)
+                depth = 1  # skip the rest of this warp
+                while depth:
+                    n = self.next()
+                    if n.kind == "eof":
+                        break
+                    depth += {"{": 1, "}": -1}.get(n.value, 0)
+                return
+
     @staticmethod
     def pattern_call(name, first, kw):
+        moves = kw.pop("_moves", [])
         args = list(first)
         args += [f"{k}={v}" for k, v in kw.items()]
-        return f"{name}({', '.join(args)})"
+        expr = f"{name}({', '.join(args)})"
+        for op, value in moves:
+            expr += f'.moved("{op}", {value})'
+        return expr
 
     def pigment_block(self):
         self.expect("{")
@@ -1492,6 +1716,8 @@ class Converter:
                 continue
             if name and self.pattern_mods(kw):
                 continue
+            if expr is not None and name is None and self.pattern_mods(kw):
+                continue  # a declared pigment with changes
             if expr is None and name is None and t.kind == "id" and v in ("scale", "rotate", "translate"):
                 self.next()
                 self.expression()
@@ -1505,14 +1731,17 @@ class Converter:
             self.note(f"{v} in pigment", t.line)
         if name:
             expr = self.pattern_call(name, first, kw)
-            if "color_map" in kw:
-                filt = filt or self.map_clear[0]
-                trans = trans or self.map_clear[1]
+        elif expr is not None and kw:  # a declared pigment with changes, and its moves
+            expr = self.pattern_call("pigment", [expr], kw)
         return expr or quick or "White", filt, trans
 
     def color_map(self):
         self.expect("{")
-        stops, clear = [], []
+        if self.peek().kind == "id" and not self.at("["):  # color_map { M_Declared }
+            name = py_name(self.next().value)
+            self.expect("}")
+            return name
+        stops = []
         while not self.accept("}"):
             if not self.accept("["):
                 self.next()
@@ -1528,18 +1757,12 @@ class Converter:
                 self.accept(",")
                 parts.append(self.color())
             self.expect("]")
-            stops += [f"({p}, {c[0]})" for p, c in zip(positions, parts)]
-            clear += [(c[1], c[2]) for c in parts]
-        # Patterns have one filter and transmit: the average of the map's.
-        self.map_clear = (self.average(f for f, _ in clear), self.average(t for _, t in clear))
+            for p, (rgb, filt, trans) in zip(positions, parts):
+                if filt or trans:
+                    stops.append(f"({p}, {rgb}, {filt or 0}, {trans or 0})")
+                else:
+                    stops.append(f"({p}, {rgb})")
         return f"[{', '.join(stops)}]"
-
-    @staticmethod
-    def average(values):
-        values = [v or "0" for v in values]
-        if all(v == "0" for v in values):
-            return None
-        return f"({' + '.join(values)}) / {len(values)}"
 
     def normal_block(self):
         self.expect("{")
@@ -1556,6 +1779,11 @@ class Converter:
                     kw["axis"] = self.expression()
                 if self.peek().kind == "num" or self.at("-", "("):
                     amount = self.expression()
+                continue
+            if name and v == "normal_map":
+                # The map's normals blend by the pattern: their average strength.
+                self.next()
+                amount = self.normal_map_strength()
                 continue
             if name and self.pattern_mods(kw):
                 continue
@@ -1584,9 +1812,29 @@ class Converter:
             kw["amount"] = amount
         return self.pattern_call(name, [], kw)
 
+    def normal_map_strength(self):
+        """normal_map { [pos pattern amount ...] ... }: the average amount."""
+        self.expect("{")
+        amounts, depth = [], 1
+        while depth:
+            t = self.next()
+            if t.kind == "eof":
+                break
+            if t.value in ("{", "["):
+                depth += 1
+                if t.value == "[":
+                    self.expression()  # the position
+                    w = self.peek()
+                    if w.kind == "id" and (w.value in PATTERNS or w.value in PATTERN_FALLBACKS):
+                        self.next()
+                        amounts.append(self.expression() if self.peek().kind == "num" else "0.5")
+            elif t.value in ("}", "]"):
+                depth -= 1
+        return f"({' + '.join(amounts)}) / {len(amounts)}" if amounts else "0.1"
+
     def finish_block(self):
         self.expect("{")
-        args, declared = {}, None
+        args, declared, brilliance = {}, None, None
         while not self.accept("}"):
             if self.inline_directive():
                 continue
@@ -1595,17 +1843,22 @@ class Converter:
             if v in ("ambient", "emission"):
                 args["ambient"] = self.amount()
             elif v in ("diffuse", "phong", "phong_size", "specular", "metallic", "brilliance"):
-                if v == "metallic" and not (self.peek().kind == "num" or self.at("(")):
-                    args["metallic"] = "1"
+                if v == "metallic" and not (self.peek().kind == "num" or self.at("(", "-")
+                                            or (self.peek().kind == "id"
+                                                and self.peek().value not in FINISH_WORDS)):
+                    args["tinted"] = "1"
                     continue
                 self.accept("albedo")
                 value = self.expression()
                 if self.accept(","):
                     self.expression()  # diffuse back side
-                if v != "brilliance":
-                    args[v] = value
+                if v == "brilliance":
+                    brilliance = value
+                else:
+                    # POV-Ray's metallic tints highlights and reflections; it isn't a metal.
+                    args["tinted" if v == "metallic" else v] = value
             elif v == "roughness":
-                args["roughness"] = f"min(sqrt({self.expression()}), 1)"
+                args["roughness"] = f"pov_highlight_roughness(1 / ({self.expression()}))"
             elif v == "reflection":
                 if self.accept("{"):
                     values, fresnel = [], False
@@ -1616,7 +1869,7 @@ class Converter:
                             if self.peek().kind == "num":
                                 self.next()
                             if w == "metallic":
-                                args["metallic"] = "1"
+                                args["tinted"] = "1"
                             continue
                         if self.at("falloff", "exponent"):
                             self.next()
@@ -1648,15 +1901,18 @@ class Converter:
             elif v == "subsurface":
                 self.skip_block()
                 args["subsurface"] = "0.5"
-            elif t.kind == "id" and declared is None and not args:
+            elif t.kind == "id" and declared is None and not args and not self.at("{"):
                 declared = py_name(v)
             else:
                 if self.at("{"):
                     self.skip_block()
                 self.note(f"{v} in finish", t.line)
+        if brilliance is not None:
+            args["brilliance"] = brilliance
         if declared and not args:
             return declared
-        return "finish(" + ", ".join(f"{k}={v}" for k, v in args.items()) + ")"
+        parts = ([declared] if declared else []) + [f"{k}={v}" for k, v in args.items()]
+        return "finish(" + ", ".join(parts) + ")"
 
     def amount(self):
         """A number, or a colour whose brightest part is used."""
@@ -1667,7 +1923,7 @@ class Converter:
 
     def interior_block(self):
         self.expect("{")
-        args, media = {}, []
+        args, media, base = {}, [], None
         while not self.accept("}"):
             if self.inline_directive():
                 continue
@@ -1681,13 +1937,16 @@ class Converter:
                 self.expression()
             elif v == "media":
                 media.append(self.media_block())
-            elif t.kind == "id" and not self.at("{"):
-                self.note(f"the declared interior {v}", t.line)
+            elif t.kind == "id" and not self.at("{") and base is None:
+                base = py_name(v)
             else:
                 self.skip_block()
         if media:
             args["media"] = media[0] if len(media) == 1 else f"[{', '.join(media)}]"
-        return "interior(" + ", ".join(f"{k}={v}" for k, v in args.items()) + ")"
+        if base and not args:
+            return base
+        parts = ([base] if base else []) + [f"{k}={v}" for k, v in args.items()]
+        return "interior(" + ", ".join(parts) + ")"
 
     def media_block(self):
         self.expect("{")
@@ -1747,7 +2006,7 @@ class Converter:
     def camera(self, line):
         self.expect("{")
         kind, loc, look, angle, sky, aperture, focal = "perspective", "vec(0, 0, 0)", None, None, None, None, None
-        direction, right = None, None
+        direction, right, up = None, None, None
         while not self.accept("}"):
             if self.inline_directive():
                 continue
@@ -1780,7 +2039,7 @@ class Converter:
             elif v == "right":
                 right = self.expression()
             elif v == "up":
-                self.expression()
+                up = self.expression()
             elif v == "aperture":
                 aperture = self.expression()
             elif v == "focal_point":
@@ -1813,6 +2072,15 @@ class Converter:
         elif kind == "perspective" and (direction or right):
             args.append(f"angle=degrees(2 * atan(vlength({right or '(1.33, 0, 0)'}) / "
                         f"(2 * vlength({direction or '(0, 0, 1)'}))))")
+        if kind == "perspective" and "image_width" not in (right or "") and \
+                "image_height" not in (right or ""):
+            # POV-Ray fits right and up to any image shape; keeping the height keeps
+            # what the scene shows from top to bottom.
+            h = angle or (f"degrees(2 * atan(vlength({right or '(1.33, 0, 0)'}) / "
+                          f"(2 * vlength({direction or '(0, 0, 1)'}))))" if direction or right
+                          else "67.38")
+            args.append(f"vertical_angle=degrees(2 * atan(tan(radians({h}) / 2) * "
+                        f"vlength({up or '(0, 1, 0)'}) / vlength({right or '(1.33, 0, 0)'})))")
         if sky:
             args.append(f"sky={sky}")
         if aperture:
@@ -1972,6 +2240,12 @@ class Converter:
             if self.inline_directive():
                 continue
             t = self.next()
+            if t.value == "assumed_gamma":
+                value = self.constant(self.expression())
+                self.gamma = float(value) if isinstance(value, (int, float)) else None
+                continue
+            if t.value == "radiosity":
+                self.radiosity = True
             if t.value in ("radiosity", "photons", "subsurface", "mm_per_unit"):
                 if self.at("{"):
                     self.skip_block()
@@ -1998,7 +2272,57 @@ def converted_name(path):
     return f"{stem}_{ext.lstrip('.').lower()}.py"
 
 
-def convert_file(path, texts=None, done=None, names=None):
+_INI_KEYS = {"initial_frame": int, "final_frame": int, "initial_clock": float,
+             "final_clock": float, "cyclic_animation": bool, "width": int, "height": int}
+_INI_SWITCHES = (("+kfi", "initial_frame"), ("+kff", "final_frame"), ("+ki", "initial_clock"),
+                 ("+kf", "final_clock"), ("+w", "width"), ("+h", "height"))
+
+
+def read_ini(pov_path):
+    """Animation and image size from the .ini file beside a .pov (same name),
+    as POV-Ray reads them: Final_Frame=60 or +KFF60 and the like."""
+    stem = os.path.splitext(pov_path)[0]
+    ini = next((stem + ext for ext in (".ini", ".INI", ".Ini") if os.path.isfile(stem + ext)),
+               None)
+    if not ini:
+        return {}
+    out = {}
+    try:
+        with open(ini, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return {}
+    for raw in lines:
+        line = raw.split(";")[0].strip()
+        if "=" in line:
+            key, _, value = line.partition("=")
+            key = key.strip().lower()
+            if key in _INI_KEYS:
+                value = value.strip().lower()
+                try:
+                    out[key] = (value in ("on", "true", "yes", "1") if _INI_KEYS[key] is bool
+                                else _INI_KEYS[key](float(value)))
+                except ValueError:
+                    pass
+            continue
+        for word in line.split():
+            w = word.lower()
+            if w in ("+kc", "kc"):
+                out["cyclic_animation"] = True
+                continue
+            for prefix, key in _INI_SWITCHES:
+                if w.startswith(prefix):
+                    try:
+                        out[key] = _INI_KEYS[key](float(w[len(prefix):]))
+                    except ValueError:
+                        pass
+                    break
+    if out:
+        out["file"] = os.path.basename(ini)
+    return out
+
+
+def convert_file(path, texts=None, done=None, names=None, library=(), cache=None):
     """Convert a .pov file (and the .inc files it includes) to .py files beside them.
 
     texts maps paths to unsaved editor contents. Returns (main .py path, all
@@ -2023,19 +2347,36 @@ def convert_file(path, texts=None, done=None, names=None):
         raise error from None
 
     def resolve(name):
-        full = os.path.normpath(os.path.join(folder, name))
-        return full if os.path.isfile(full) else None
+        # Beside the file first, then POV-Ray's include folders (its Library_Path).
+        for base in (folder, *library):
+            full = os.path.normpath(os.path.join(base, name))
+            if os.path.isfile(full):
+                return full
+        return None
 
     def include_names(inc):
         # Convert an included file first, so its names aren't taken as missing.
-        convert_file(inc, texts, done, names)
+        convert_file(inc, texts, done, names, library, cache)
         return names.get(inc, set())
 
-    out = os.path.join(folder, converted_name(path))
+    def output(source):
+        """Where a file's conversion goes: beside it, or in the cache for files
+        from POV-Ray's include folders (which may not be writable)."""
+        src_dir = os.path.dirname(source)
+        if cache and any(os.path.normpath(src_dir).startswith(os.path.normpath(lib))
+                         for lib in library):
+            os.makedirs(cache, exist_ok=True)
+            return os.path.join(cache, converted_name(source))
+        return os.path.join(src_dir, converted_name(source))
+
+    out = output(path)
     done[path] = out
     names[path] = set()
     try:
-        conv = Converter(source, os.path.basename(path), resolve, include_names)
+        conv = Converter(source, os.path.basename(path), resolve, include_names, output)
+        conv.folder = os.path.dirname(out)
+        if path.lower().endswith(".pov"):
+            conv.ini = read_ini(path)
         code = conv.convert()
     except PovError as exc:
         exc.file = path

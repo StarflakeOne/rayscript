@@ -133,9 +133,29 @@ def mod(a, b):
     return math.fmod(a, b)
 
 
+def pov_dimensions(array):
+    """POV-Ray's dimensions(): how many dimensions an array has."""
+    n = 0
+    while isinstance(array, list):
+        n += 1
+        array = array[0] if array else None
+    return n
+
+
+def pov_str(value, length=0, precision=-1):
+    from .povinc import pov_str as s
+    return s(value, length, precision)
+
+
+def vstr(count, v, sep, length=0, precision=-1):
+    from .povinc import vstr as s
+    return s(count, v, sep, length, precision)
+
+
 FUNCTIONS = {
     "Missing": Missing, "clock": 0.0, "color_parts": color_parts, "frange": frange,
     "ln": ln, "mod": mod, "select": select,
     "vaxis_rotate": vaxis_rotate, "vcross": vcross, "vdot": vdot, "vlength": vlength,
     "vnormalize": vnormalize, "vrotate": vrotate,
+    "pov_dimensions": pov_dimensions, "pov_str": pov_str, "vstr": vstr,
 }
