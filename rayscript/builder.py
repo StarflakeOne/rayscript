@@ -11,7 +11,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import geometry, language, materials, render, shading, sources
+from . import forms, geometry, language, materials, render, shading, sources, splines
 
 TAG = materials.TAG
 COLLECTION_NAME = "RayScript"
@@ -188,7 +188,8 @@ def clear(scene):
 # ---------------------------------------------------------------------------
 
 # Shapes whose meshes are always closed, so the fast Manifold solver can cut them.
-_CLOSED_KINDS = {"box", "cone", "cylinder", "plane", "sphere", "torus"}
+_CLOSED_KINDS = {"box", "cone", "cylinder", "height_field", "plane", "prism", "sphere",
+                 "sphere_sweep", "superellipsoid", "torus"}
 
 
 def _is_closed(shape):
@@ -198,8 +199,8 @@ def _is_closed(shape):
 
 
 class _Realizer:
-    def __init__(self, ctx, coll, cutters, preview):
-        self.ctx, self.coll, self.cutters = ctx, coll, cutters
+    def __init__(self, ctx, scene, coll, cutters, preview):
+        self.ctx, self.scene, self.coll, self.cutters = ctx, scene, coll, cutters
         self.preview = preview
         self.materials = shading.MaterialCache()
         self.count = 0
@@ -209,6 +210,9 @@ class _Realizer:
         coll.objects.link(obj)
         self.count += 1
         return obj
+
+    def _spline_steps(self):
+        return 4 if self.preview else 12
 
     def _segments(self, shape):
         seg = shape.params.get("segments") or self.ctx.segments
@@ -230,6 +234,28 @@ class _Realizer:
                 geometry.build_torus(bm, p["major"], p["minor"], seg)
             elif shape.kind == "plane":
                 geometry.build_plane(bm, p["normal"], p["distance"])
+            elif shape.kind == "disc":
+                forms.build_disc(bm, p["center"], p["normal"], p["radius"], p["hole"], seg)
+            elif shape.kind == "polygon":
+                forms.build_polygon(bm, p["points"])
+            elif shape.kind == "mesh2":
+                forms.build_mesh2(bm, p["vertices"], p["faces"])
+            elif shape.kind == "prism":
+                forms.build_prism(bm, p["height1"], p["height2"], p["points"], p["spline"],
+                                  p["sweep"], self._spline_steps())
+            elif shape.kind == "lathe":
+                profile = splines.sample(p["points"], p["spline"], self._spline_steps())
+                forms.build_lathe(bm, profile, seg, p["cap"])
+            elif shape.kind == "sphere_sweep":
+                forms.build_sphere_sweep(bm, p["points"], p["spline"], max(seg // 2, 8),
+                                         self._spline_steps())
+            elif shape.kind == "superellipsoid":
+                forms.build_superellipsoid(bm, p["e"], p["n"], seg)
+            elif shape.kind == "height_field":
+                res = p["resolution"] // 2 if self.preview else p["resolution"]
+                forms.build_height_field(bm, p["source"], max(res, 2), p["water_level"])
+            elif shape.kind == "text":
+                forms.build_text(bm, p["string"], p["font"], p["thickness"], self.scene)
             else:
                 raise ValueError(f"unknown shape {shape.kind}")
             mesh = bpy.data.meshes.new(name)
@@ -379,8 +405,11 @@ def _make_lights(ctx, coll):
         name = names[spec.kind]
         data = bpy.data.lights.new(name, spec.kind)
         data[TAG] = True
-        data.color = spec.color
-        data.energy = spec.power
+        # Colours brighter than 1 (as POV-Ray allows) become more power.
+        brightest = max(spec.color)
+        scale = brightest if brightest > 1.0 else 1.0
+        data.color = tuple(c / scale for c in spec.color)
+        data.energy = spec.power * scale
         data.use_shadow = not spec.shadowless
         if spec.kind in ('POINT', 'SPOT'):
             data.shadow_soft_size = spec.size
@@ -473,6 +502,20 @@ def _world_fog(nt, fog):
     nt.links.new(add.outputs[0], output.inputs["Volume"])
 
 
+def _world_camera_only(nt, bg):
+    """Show the background to the camera only, so it doesn't light the scene."""
+    output = next(n for n in nt.nodes if n.type == 'OUTPUT_WORLD')
+    path = nt.nodes.new("ShaderNodeLightPath")
+    dark = nt.nodes.new("ShaderNodeBackground")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    path.location, dark.location, mix.location = (-300, 600), (-300, 0), (100, 300)
+    dark.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    nt.links.new(path.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    nt.links.new(dark.outputs[0], mix.inputs[1])
+    nt.links.new(bg.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], output.inputs["Surface"])
+
+
 def _make_world(ctx, scene):
     spec = ctx.world or language.WorldSpec()
     world = bpy.data.worlds.new(WORLD_NAME)
@@ -488,6 +531,8 @@ def _make_world(ctx, scene):
         _world_sky(nt, spec, bg)
     else:
         bg.inputs["Color"].default_value = (*spec.color, 1.0)
+    if not spec.lighting:
+        _world_camera_only(nt, bg)
     if ctx.fog:
         _world_fog(nt, ctx.fog)
     scene.world = world
@@ -511,6 +556,8 @@ def _apply_render(ctx, scene, scene_file):
             scene.cycles.use_denoising = spec.denoise
         if spec.transparent is not None:
             r.film_transparent = spec.transparent
+        if spec.look:
+            scene.view_settings.view_transform = language.LOOKS[spec.look]
     output = spec.output if spec and spec.output else os.path.splitext(scene_file)[0] + ".png"
     r.filepath = output
     r.image_settings.file_format = language.IMAGE_TYPES[os.path.splitext(output)[1].lower()]
@@ -537,7 +584,7 @@ def build(path, scene, texts=None, preview=False):
     clear(scene)
     coll, cutters = _ensure_collections(scene)
     try:
-        realizer = _Realizer(ctx, coll, cutters, preview)
+        realizer = _Realizer(ctx, scene, coll, cutters, preview)
         for shape in ctx.shapes:
             realizer.realize(shape, Matrix.Identity(4), None, frozenset(), False, coll)
         _apply_render(ctx, scene, os.path.abspath(path))

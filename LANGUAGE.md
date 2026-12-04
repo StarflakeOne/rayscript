@@ -26,6 +26,21 @@ ball.translate((2, 0, 0))         # a moved copy, in the scene
 | `cone(base, base_radius, cap, cap_radius, open=False)` | A radius of 0 makes a point |
 | `torus(major, minor)` | Around the y axis, centred on the origin |
 | `plane(normal, distance)` | Infinite; the inside is the side away from the normal |
+| `disc(center, normal, radius, hole_radius=0)` | A flat disc, with a hole if `hole_radius` is given |
+| `polygon(p1, p2, p3, ...)` | A flat polygon through 3D points in one plane |
+| `triangle(a, b, c)` | |
+| `mesh2(vertices, faces)` | A mesh: a list of points and a list of faces (lists of point numbers, from 0) |
+| `prism(height1, height2, points, spline="linear", sweep="linear")` | A shape drawn with `(x, z)` points, swept along y. Repeating the first point closes a part; later parts become holes. `sweep="conic"` narrows it towards the origin |
+| `lathe(points, spline="linear")` | A profile of `(radius, height)` points spun around the y axis |
+| `sor(points, open=False)` | A smooth curve through `(radius, height)` points spun around the y axis; the first and last points only shape the curve. Closed at both ends unless `open=True` |
+| `sphere_sweep(points, spline="linear")` | A tube through `(x, y, z, radius)` points, with round ends |
+| `superellipsoid(e=1, n=1)` | From a sphere `(1, 1)` to a rounded box (small values) to a star (above 2), inside the cube from -1 to 1 |
+| `height_field(source, resolution=256, water_level=0)` | A landscape over x and z from 0 to 1, heights from 0 to 1: from an image (brighter is higher) or a function `f(x, z)` |
+| `text(string, thickness=0.2, font=None)` | Text standing in the x-y plane from x = 0 on the baseline, about 1 unit tall, from z = 0 to `thickness`. `font` is a TTF or OTF file; without it, Blender's own font |
+
+`spline` is `"linear"`, `"quadratic"`, `"cubic"` or `"bezier"` (groups of 4 points), as in POV-Ray; `sphere_sweep` also takes `"b_spline"`. For `cubic`, the first and last points only shape the curve.
+
+POV-Ray's `shapes.inc` shapes are there too: `Cube`, `Sphere`, `Disk_X/Y/Z`, `Cylinder_X/Y/Z`, `Cone_X/Y/Z`, `Paraboloid_X/Y/Z`, `Hyperboloid_X/Y/Z` and `Plane_XY/XZ/YZ`. The infinite ones reach 1000 units, so they work in CSG as in POV-Ray.
 
 ## Models
 
@@ -138,6 +153,7 @@ A pattern gives a value from 0 to 1 at each point. As a pigment, its `color_map`
 | `leopard()` | Regular spots |
 | `marble()` | Bands along x; with turbulence, veins |
 | `onion()` | Shells around the origin |
+| `spherical()`, `cylindrical()` | 1 at the origin (or on the y axis), fading to 0 at distance 1; good as media density |
 | `radial(frequency=1)` | Slices around the y axis |
 | `ripples(amount, frequency=1, phase=0)` | Rings, as on water |
 | `waves(amount, frequency=1, phase=0)` | Softer rings |
@@ -244,8 +260,8 @@ Every shape and CSG takes these, as in POV-Ray:
 
 The last of these in the file is used. Without any, the background is black, as in POV-Ray.
 
-- `background(color, strength=1)` a flat colour, which also lights the scene a little.
-- `sky_sphere(color_map, strength=1)` a gradient sky, as POV-Ray's `sky_sphere` with `gradient y`. `color_map` is a list of `(height, colour)`, with height 0 at the horizon and 1 straight up: `sky_sphere([(0, (0.9, 0.8, 0.7)), (1, (0.1, 0.2, 0.6))])`.
+- `background(color, strength=1, lighting=True)` a flat colour, which also lights the scene a little. `lighting=False` only shows it, as POV-Ray's background does.
+- `sky_sphere(color_map, strength=1, lighting=True)` a gradient sky, as POV-Ray's `sky_sphere` with `gradient y`. `color_map` is a list of `(height, colour)`, with height 0 at the horizon and 1 straight up: `sky_sphere([(0, (0.9, 0.8, 0.7)), (1, (0.1, 0.2, 0.6))])`.
 - `sky(sun=(1, 1, 1), strength=0.15)` a real daylight sky with the sun in the direction `sun`. It lights the scene by itself.
 - `environment(path, strength=1, rotation=0)` an image (an HDRI) around the scene, with the path relative to the scene file.
 
@@ -257,6 +273,8 @@ The last of these in the file is used. Without any, the background is black, as 
 render(1920, 1080, samples=256, denoise=True, transparent=False, output="renders/scene.png")
 ```
 
+`look=` sets how colours are shown: `"agx"` (Blender's default, soft highlights), `"filmic"` or `"standard"` (plain colours, as POV-Ray).
+
 All arguments can be left out; what isn't given keeps its value in Blender. `output` is relative to the scene file, and its ending picks the format: `.png`, `.jpg`, `.exr`, `.tif` or `.webp`. Without it, **Render** saves next to the scene file with the same name and `.png`. `transparent=True` leaves the background transparent.
 
 RayScript always renders with Cycles, on the GPU when there is one (Metal on Mac; OptiX, CUDA or HIP on Windows and Linux).
@@ -264,10 +282,17 @@ RayScript always renders with Cycles, on the GPU when there is one (Metal on Mac
 ## Other
 
 - `settings(segments=64, falloff="quadratic")` the default smoothness of round shapes and the default falloff of lights.
+- `default(finish=finish(...))` the finish of every `texture()` that doesn't give one, as POV-Ray's `#default`.
 - `include("other.py")` runs another scene file here (relative to this one), as POV-Ray's `#include`. Its names become available.
 - `r = seed(42)` and `rand(r)` give numbers from 0 to 1, the same on every build, as POV-Ray's `seed` and `rand`.
 - `vec(1, 2, 3)` is a vector you can do maths with; `x`, `y` and `z` are the unit vectors, as in POV-Ray: `translate=2 * y`.
 - `pi`, `sin`, `cos`, `tan`, `sqrt`, `radians` and the rest of Python's `math` are there without importing.
+- POV-Ray's functions: `frange(start, end, step=1)` (as `#for`, end included), `vrotate(v, angles)`, `vaxis_rotate(v, axis, angle)`, `vlength`, `vnormalize`, `vdot`, `vcross`, `select(a, b, c, d)`, `mod` and `ln`.
+- A single number where a vector is expected means that number on every axis, as in POV-Ray: `scale=2`, `box(0, 1)`.
+
+## POV-Ray files
+
+Choose a `.pov` file in the panel and RayScript converts it to a `_pov.py` file beside it, then builds that. Saving the `.pov` converts it again. See the manual for what is converted.
 
 ## Errors
 

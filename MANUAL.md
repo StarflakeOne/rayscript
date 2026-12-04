@@ -184,6 +184,12 @@ for x in range(5):
 
 ![Shapes](docs/images/shapes.png)
 
+### More shapes
+
+`lathe`, `sor`, `prism`, `superellipsoid`, `sphere_sweep`, `disc`, `polygon`, `height_field` and `text`, as in POV-Ray. `mesh2` builds a mesh from points and faces.
+
+![More shapes](docs/images/more_shapes.png)
+
 ### CSG
 
 `union`, `merge`, `difference` and `intersection`, here on the same box and sphere. `merge` removes the inner surfaces, which matters for glass. A cut surface takes the material of the shape that cut it, as in POV-Ray.
@@ -250,8 +256,31 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | ![Still life](docs/images/example_still_life.png) | **still_life.py**: marble, jade, hammered copper, tinted glass and wood |
 | ![Lantern](docs/images/example_lantern.png) | **lantern.py**: a flame made of media in a glass lantern, on a foggy night |
 | ![Textures gallery](docs/images/example_textures_gallery.png) | **textures_gallery.py**: every ready-made texture |
+| ![Vases](docs/images/example_vases.png) | **vases.py**: sor, lathe and sphere_sweep: a glass vase, a turned bowl and a copper jug |
+| ![Lettering](docs/images/example_lettering.png) | **lettering.py**: 3D text and a prism star |
+| ![Knot](docs/images/example_knot.png) | **knot.py**: a trefoil knot as one sphere_sweep, on superellipsoid tiles |
+| ![Landscape](docs/images/example_landscape.png) | **landscape.py**: a height_field from a function, with water and sky |
+| ![Tower](docs/images/example_tower.png) | **pov/tower.pov**: a POV-Ray file, converted by RayScript |
 
 ## 7. For POV-Ray users
+
+### Converting .pov files
+
+Choose a `.pov` file in the panel's file field. RayScript converts it to `<name>_pov.py` beside it (and each `.inc` file it includes to `<name>_inc.py`), then builds that. Saving the `.pov` converts and builds it again, so you can keep working in POV-Ray's language; or continue in the converted file, which is plain RayScript.
+
+The converter keeps the scene's structure: `#declare` becomes a variable, `#macro` a function, `#while` and `#for` loops, `#if` and `#switch` conditions. Converted scenes use POV-Ray's look: lights without falloff, POV-Ray's default finish and plain colours (`render(look="standard")`).
+
+What isn't supported yet becomes a `# Not supported yet` comment on the line it came from, and the rest of the scene still builds. Names from POV-Ray include files that RayScript doesn't have are listed at the top of the converted file and left out of the scene. Things to know:
+
+- `colors.inc`, `textures.inc` and `shapes.inc` are built in. Other standard include files (`metals.inc`, `woods.inc`...) aren't yet.
+- `blob`, `isosurface`, `parametric`, `julia_fractal`, `poly` and `bicubic_patch` come in 0.6.0.
+- `inverse` works on planes and inside `intersection` (where it cuts); `clipped_by`, `matrix` and `warp` don't yet.
+- `#if` inside a block (a camera, a texture...) uses its first branch.
+- Patterns RayScript doesn't have yet use a similar one, with a comment.
+
+![A converted POV-Ray file](docs/images/example_tower.png)
+
+### Writing RayScript yourself
 
 | POV-Ray | RayScript |
 |---|---|
@@ -281,6 +310,11 @@ The [examples](examples) folder has complete scenes. Each one shows something Ra
 | `sky_sphere { pigment { gradient y color_map {...} } }` | `sky_sphere([(0, colour), (1, colour)])` |
 | `fog { distance 20 color ... }` | `fog(20, color=...)` |
 | `no_shadow`, `no_image`, `no_reflection` | `no_shadow=True`, `no_image=True`, `no_reflection=True` |
+| `lathe { linear_spline 4, <0,0>, <1,0>, <1,1>, <0,1> }` | `lathe([(0, 0), (1, 0), (1, 1), (0, 1)])` |
+| `prism { 0, 1, 4, <0,0>, <1,0>, <0,1>, <0,0> }` | `prism(0, 1, [(0, 0), (1, 0), (0, 1), (0, 0)])` |
+| `text { ttf "font.ttf" "Hi" 0.2, 0 }` | `text("Hi", thickness=0.2, font="font.ttf")` |
+| `#for (I, 0, 10, 2)` | `for i in frange(0, 10, 2):` |
+| `#default { finish { ambient 0.1 } }` | `default(finish=finish(ambient=0.1))` |
 | `+W1920 +H1080` | `render(1920, 1080)` |
 
 Differences to keep in mind:

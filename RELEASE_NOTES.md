@@ -1,5 +1,36 @@
 # Release Notes
 
+## 0.5.0
+
+The POV-Ray converter, and POV-Ray's other shapes.
+
+### POV-Ray files
+- **Converter**: choose a .pov file in the panel; RayScript converts it (and the .inc files it includes) to readable RayScript beside it and builds it. Saving the .pov converts it again.
+- #declare, #local, #macro, #while, #for, #if, #ifdef, #switch, arrays and POV-Ray's expressions and functions.
+- Objects, CSG, transformations, textures, pigments, normals, finish, interior, media, cameras, all kinds of lights, background, sky_sphere, fog and #default.
+- POV-Ray's look: lights without falloff, its default finish and plain colours.
+- What isn't supported yet becomes a comment on its line; names from include files RayScript doesn't have are left out, and the rest of the scene still builds.
+
+### Shapes
+- **lathe**, **sor**, **prism** (with holes and conic sweep), **sphere_sweep**, **superellipsoid**, **height_field** (from an image or a function), **text** (any font), **disc**, **polygon**, **triangle** and **mesh2**.
+- POV-Ray's splines: linear, quadratic, cubic, bezier and b_spline.
+- **shapes.inc**: Cube, Sphere, Disk, Cylinder, Cone, Paraboloid, Hyperboloid and Plane along each axis.
+
+### Language
+- POV-Ray's functions: frange, vrotate, vaxis_rotate, vlength, vnormalize, vdot, vcross, select, mod and ln.
+- A single number where a vector goes means that number on every axis, as in POV-Ray.
+- **spherical** and **cylindrical** patterns.
+- **default(finish=...)**, as POV-Ray's #default.
+- background() and sky_sphere() take lighting=False: seen but not lighting the scene, as in POV-Ray.
+- render() takes look: agx, filmic or standard.
+- Light colours brighter than 1 make the light stronger, as in POV-Ray.
+
+### Examples
+- vases.py, lettering.py, knot.py, landscape.py and pov/tower.pov.
+
+### Next
+- isosurface, parametric, blob, julia_fractal, poly and bicubic_patch (0.6.0).
+
 ## 0.4.0
 
 POV-Ray's textures: pigments with patterns, normals, finish, interior and media, plus POV-Ray's colour and texture names.
@@ -20,9 +51,6 @@ POV-Ray's textures: pigments with patterns, normals, finish, interior and media,
 - Lights are invisible to the camera, also through glass, as in POV-Ray.
 - glass() takes fade_distance and fade_color, and every preset takes normal=.
 - **New examples**: still_life.py, lantern.py and textures_gallery.py.
-
-### Next
-- The .pov converter, and POV-Ray's lathe, sor, prism, text, sphere_sweep and more shapes (0.5.0).
 
 ## 0.3.1
 

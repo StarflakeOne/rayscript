@@ -25,6 +25,8 @@ def _srgb_to_linear(c):
 
 def parse_color(value):
     """(r, g, b) in linear 0-1 (as POV-Ray), a gray number, or an sRGB hex string."""
+    if type(value).__name__ == "Missing":  # a name from a POV-Ray include file
+        return (0.8, 0.8, 0.8)
     if isinstance(value, (int, float)):
         v = float(value)
         return (v, v, v)
@@ -159,6 +161,11 @@ def crackle(color_map=None, **kw):
     return _pattern("crackle", color_map, **kw)
 
 
+def cylindrical(color_map=None, **kw):
+    """1 on the y axis, fading to 0 at distance 1."""
+    return _pattern("cylindrical", color_map, **kw)
+
+
 def dents(amount=0.5, **kw):
     """Dents, as hammered metal."""
     return _pattern("dents", kw.pop("color_map", None), amount=amount, **kw)
@@ -213,6 +220,11 @@ def ripples(amount=0.5, *, frequency=1.0, phase=0.0, **kw):
                     frequency=float(frequency), phase=float(phase), **kw)
 
 
+def spherical(color_map=None, **kw):
+    """1 at the origin, fading to 0 at distance 1 (good as media density)."""
+    return _pattern("spherical", color_map, **kw)
+
+
 def spotted(color_map=None, **kw):
     """The same as bozo."""
     return bozo(color_map, **kw)
@@ -236,10 +248,10 @@ def wrinkles(amount=0.5, **kw):
 
 PATTERNS = {
     "agate": agate, "bozo": bozo, "brick": brick, "bumps": bumps, "checker": checker,
-    "crackle": crackle, "dents": dents, "gradient": gradient, "granite": granite,
-    "image_map": image_map, "leopard": leopard, "marble": marble, "onion": onion,
-    "radial": radial, "ripples": ripples, "spotted": spotted, "waves": waves,
-    "wood": wood, "wrinkles": wrinkles,
+    "crackle": crackle, "cylindrical": cylindrical, "dents": dents, "gradient": gradient,
+    "granite": granite, "image_map": image_map, "leopard": leopard, "marble": marble,
+    "onion": onion, "radial": radial, "ripples": ripples, "spherical": spherical,
+    "spotted": spotted, "waves": waves, "wood": wood, "wrinkles": wrinkles,
 }
 
 for _fn in PATTERNS.values():

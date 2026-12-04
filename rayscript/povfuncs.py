@@ -1,0 +1,95 @@
+"""POV-Ray's built-in functions that Python doesn't have under the same name."""
+
+import math
+
+from mathutils import Matrix, Vector
+
+
+def _v(value):
+    return Vector(tuple(value))
+
+
+def frange(start, end, step=1):
+    """start, start + step, ... up to and including end, as POV-Ray's #for."""
+    if step == 0:
+        raise ValueError("frange step must not be 0")
+    out, i = [], 0
+    while True:
+        value = start + i * step
+        if (step > 0 and value > end + 1e-9) or (step < 0 and value < end - 1e-9):
+            return out
+        out.append(int(value) if isinstance(start, int) and isinstance(step, int) else value)
+        i += 1
+
+
+def select(a, b, c, d=None):
+    """b if a < 0, otherwise c (with d: c if a == 0, d if a > 0)."""
+    if d is None:
+        return b if a < 0 else c
+    return b if a < 0 else (c if a == 0 else d)
+
+
+def vlength(v):
+    return _v(v).length
+
+
+def vnormalize(v):
+    return _v(v).normalized()
+
+
+def vdot(a, b):
+    return _v(a).dot(_v(b))
+
+
+def vcross(a, b):
+    return _v(a).cross(_v(b))
+
+
+def vrotate(v, angles):
+    """v rotated by angles in degrees, around x, then y, then z."""
+    rx, ry, rz = (math.radians(a) for a in angles)
+    m = Matrix.Rotation(rz, 3, 'Z') @ Matrix.Rotation(ry, 3, 'Y') @ Matrix.Rotation(rx, 3, 'X')
+    return m @ _v(v)
+
+
+def vaxis_rotate(v, axis, angle):
+    """v rotated angle degrees around axis."""
+    return Matrix.Rotation(math.radians(angle), 3, _v(axis).normalized()) @ _v(v)
+
+
+def color_parts(value, size):
+    """A POV-Ray colour with filter/transmit as a tuple of size numbers (a number fills all)."""
+    if isinstance(value, (int, float)):
+        return (float(value),) * size
+    parts = tuple(float(c) for c in value)
+    return parts + (0.0,) * (size - len(parts))
+
+
+class Missing:
+    """A name from a POV-Ray include file that RayScript doesn't have.
+    Shapes made from it are left out; as a texture it gives the default look."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, _attr):
+        return lambda *a, **k: self
+
+    def __call__(self, *a, **k):
+        return self
+
+    def __getitem__(self, _key):
+        return self
+
+    def __iter__(self):
+        return iter(())
+
+    def __repr__(self):
+        return f"<missing {self.name}>"
+
+
+FUNCTIONS = {
+    "Missing": Missing, "clock": 0.0, "color_parts": color_parts, "frange": frange, "ln": math.log, "mod": math.fmod, "select": select,
+    "vaxis_rotate": vaxis_rotate, "vcross": vcross, "vdot": vdot, "vlength": vlength,
+    "vnormalize": vnormalize, "vrotate": vrotate,
+}

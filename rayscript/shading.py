@@ -131,6 +131,16 @@ class _Graph:
             self.link(split.outputs["X"], flat.inputs["X"])
             self.link(split.outputs["Y"], flat.inputs["Y"])
             return self._triangle(self.vmath('LENGTH', flat.outputs[0]))
+        if kind == "spherical":
+            return self.math('MAXIMUM', self.math('SUBTRACT', 1.0, self.vmath('LENGTH', point)), 0.0)
+        if kind == "cylindrical":
+            split = self.node("ShaderNodeSeparateXYZ", -6)
+            self.link(point, split.inputs[0])
+            flat = self.node("ShaderNodeCombineXYZ", -6)
+            self.link(split.outputs["X"], flat.inputs["X"])
+            self.link(split.outputs["Z"], flat.inputs["Z"])
+            distance = self.vmath('LENGTH', flat.outputs[0])
+            return self.math('MAXIMUM', self.math('SUBTRACT', 1.0, distance), 0.0)
         if kind == "onion":
             return self.math('FRACT', self.vmath('LENGTH', point))
         if kind == "radial":

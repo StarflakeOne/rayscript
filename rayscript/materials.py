@@ -112,6 +112,14 @@ def interior(*, ior=1.45, fade_distance=0.0, fade_color=(0, 0, 0), media=()):
                     fade_color=parse_color(fade_color), media=tuple(media))
 
 
+_default_finish = None  # set by default(finish=...) in a scene file
+
+
+def set_default_finish(value):
+    global _default_finish
+    _default_finish = value
+
+
 # ---------------------------------------------------------------------------
 # Material
 # ---------------------------------------------------------------------------
@@ -139,11 +147,17 @@ def texture(pigment=DEFAULT_COLOR, *, normal=None, finish=None, interior=None,
     """POV-Ray's texture: pigment (a colour or a pattern), normal (a pattern),
     finish(), interior(). filter: tinted transparency, as glass; transmit:
     untinted transparency."""
+    if type(normal).__name__ == "Missing":
+        normal = None
+    if type(finish).__name__ == "Missing":
+        finish = None
+    if type(interior).__name__ == "Missing":
+        interior = None
     if normal is not None and not isinstance(normal, Pattern):
         raise ValueError("normal must be a pattern, such as bumps(0.5)")
     return Material(
         label=name or "texture", pigment=parse_pigment(pigment), normal=normal,
-        finish=finish or Finish(), interior=interior or Interior(),
+        finish=finish or _default_finish or Finish(), interior=interior or Interior(),
         filter=min(max(float(filter), 0.0), 1.0), transmit=min(max(float(transmit), 0.0), 1.0))
 
 

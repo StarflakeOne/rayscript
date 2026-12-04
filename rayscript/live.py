@@ -11,7 +11,7 @@ import traceback
 
 import bpy
 
-from . import builder
+from . import builder, povconvert
 
 POLL_SECONDS = 0.25
 IDLE_SECONDS = 0.5
@@ -110,11 +110,20 @@ def run_build(scene, preview=False):
     path = scene_path(scene)
     _state.path = path
     texts = editor_texts()
+    pov_files = set()
     try:
-        result = builder.build(path, scene, texts, preview)
+        target = path
+        if path.lower().endswith((".pov", ".inc")):
+            # POV-Ray files are converted to a .py beside them, which is then built.
+            try:
+                target, pov_files = povconvert.convert_file(path, texts)
+            except povconvert.PovError as exc:
+                raise builder.SceneError(exc.message, getattr(exc, "file", path), exc.line,
+                                         files={path}) from None
+        result = builder.build(target, scene, texts, preview)
     except builder.SceneError as exc:
         settings.error = str(exc)
-        _remember(exc.files or {path}, texts)
+        _remember((exc.files or {path}) | pov_files, texts)
         if not preview:
             _show_error_line(exc)
         _redraw()
@@ -122,7 +131,7 @@ def run_build(scene, preview=False):
     settings.error = ""
     label = "Preview: " if preview else ""
     settings.status = f"{label}{result.count} objects in {result.seconds * 1000:.0f} ms"
-    _remember(result.files, texts)
+    _remember(result.files | pov_files, texts)
     _redraw()
     return None
 

@@ -1,0 +1,1807 @@
+"""Converts POV-Ray scene files (.pov, .inc) into RayScript scene files.
+
+The result is readable Python: #declare becomes a variable, #macro a function,
+#while and #for loops, and objects RayScript calls. Anything RayScript can't do
+yet becomes a "# Not supported yet" comment on the line it came from, and the
+rest of the scene still works.
+"""
+
+import keyword
+import os
+import re
+
+POV_LIGHT_POWER = 39.478  # 4 pi^2: a falloff-free light this strong lights white to 1
+GENERATED = "# Converted from {name} by RayScript."
+
+# Include files whose names RayScript already has, or that need nothing.
+BUILT_IN_INCLUDES = {"colors.inc", "shapes.inc", "textures.inc"}
+STANDARD_INCLUDES = {
+    "arrays.inc", "chars.inc", "consts.inc", "debug.inc", "finish.inc", "functions.inc",
+    "glass.inc", "glass_old.inc", "golds.inc", "logo.inc", "math.inc", "metals.inc",
+    "rad_def.inc", "rand.inc", "screen.inc", "shapes.inc", "shapes2.inc", "shapes3.inc",
+    "shapesq.inc", "skies.inc", "stage1.inc", "stars.inc", "stdinc.inc", "stoneold.inc",
+    "stones.inc", "stones1.inc", "stones2.inc", "strings.inc", "sunpos.inc",
+    "textures.inc", "transforms.inc", "woodmaps.inc", "woods.inc", "colors.inc",
+}
+
+SHAPES = {"box", "cone", "cylinder", "disc", "height_field", "lathe", "mesh", "mesh2",
+          "plane", "polygon", "prism", "smooth_triangle", "sor", "sphere", "sphere_sweep",
+          "superellipsoid", "text", "torus", "triangle"}
+CSG = {"difference", "intersection", "merge", "union"}
+UNSUPPORTED_SHAPES = {"bicubic_patch", "blob", "cubic", "isosurface", "julia_fractal",
+                      "lemon", "ovus", "parametric", "poly", "polynomial", "quadric",
+                      "quartic", "torus_knot"}
+PATTERNS = {"agate", "bozo", "brick", "bumps", "checker", "crackle", "cylindrical", "dents",
+            "gradient", "granite", "image_map", "leopard", "marble", "onion", "radial",
+            "ripples", "spherical", "spotted", "waves", "wood", "wrinkles"}
+PATTERN_FALLBACKS = {"hexagon": "checker", "boxed": "spherical", "planar": "gradient",
+                     "mandel": "bozo", "quilted": "bozo", "cells": "crackle",
+                     "facets": "crackle", "pavement": "checker", "tiling": "checker",
+                     "spiral1": "radial", "spiral2": "radial", "wave": "ripples",
+                     "dents_old": "dents", "noise_generator": "bozo", "slope": "gradient",
+                     "average": "bozo", "object": "bozo", "density_file": "bozo",
+                     "function": "bozo", "pigment_pattern": "bozo", "aoi": "bozo"}
+FUNCTIONS = {"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "pow", "exp",
+             "log", "ln", "abs", "min", "max", "mod", "floor", "ceil", "degrees",
+             "radians", "vlength", "vnormalize", "vcross", "vdot", "vrotate", "vaxis_rotate",
+             "rand", "seed", "select", "int", "chr", "sinh", "cosh", "tanh", "asinh",
+             "acosh", "atanh"}
+COMPONENTS = {"x": 0, "u": 0, "red": 0, "y": 1, "v": 1, "green": 1, "z": 2, "blue": 2,
+              "t": 3, "filter": 3, "transmit": 4, "gray": None}
+CONSTANTS = {"pi": "pi", "true": "True", "yes": "True", "on": "True", "false": "False",
+             "no": "False", "off": "False", "clock": "clock", "image_width": "640",
+             "image_height": "480", "x": "x", "y": "y", "z": "z", "t": "vec(0, 0, 0, 1)",
+             "u": "(1, 0)", "v": "(0, 1)", "clock_on": "False", "frame_number": "0",
+             "initial_frame": "0", "final_frame": "0", "initial_clock": "0",
+             "final_clock": "0", "clock_delta": "0", "version": "3.7"}
+SPLINE_WORDS = {"linear_spline": "linear", "quadratic_spline": "quadratic",
+                "cubic_spline": "cubic", "bezier_spline": "bezier", "b_spline": "b_spline",
+                "natural_spline": "cubic"}
+
+
+class PovError(Exception):
+    def __init__(self, message, line=None):
+        super().__init__(message)
+        self.message, self.line = message, line
+
+
+# ---------------------------------------------------------------------------
+# Lexer
+# ---------------------------------------------------------------------------
+
+_TOKEN = re.compile(r"""
+    (?P<space>\s+)
+  | (?P<comment>//[^\n]*|/\*.*?\*/)
+  | (?P<num>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)
+  | (?P<str>"(?:[^"\\\n]|\\.)*")
+  | (?P<dir>\#\s*[A-Za-z_]+)
+  | (?P<id>[A-Za-z_]\w*)
+  | (?P<op><=|>=|!=|[{}()\[\]<>,;=+\-*/?:!&|.])
+""", re.S | re.X)
+
+
+class Token:
+    __slots__ = ("kind", "value", "line")
+
+    def __init__(self, kind, value, line):
+        self.kind, self.value, self.line = kind, value, line
+
+    def __repr__(self):
+        return f"{self.kind}:{self.value}@{self.line}"
+
+
+def tokenize(text):
+    tokens, pos, line = [], 0, 1
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        if not m:
+            raise PovError(f"unexpected character {text[pos]!r}", line)
+        kind = m.lastgroup
+        value = m.group()
+        if kind == "dir":
+            tokens.append(Token("dir", "#" + value[1:].strip(), line))
+        elif kind not in ("space", "comment"):
+            tokens.append(Token(kind, value, line))
+        line += value.count("\n")
+        pos = m.end()
+    tokens.append(Token("eof", "", line))
+    return tokens
+
+
+def py_name(name):
+    return name + "_" if keyword.iskeyword(name) or name in ("None", "True", "False") else name
+
+
+# ---------------------------------------------------------------------------
+# Texture parts collected from an object or a texture block
+# ---------------------------------------------------------------------------
+
+class _Look:
+    def __init__(self):
+        self.name = None        # a declared texture or material
+        self.pigment = None
+        self.normal = None
+        self.finish = None
+        self.interior = None
+        self.filter = None
+        self.transmit = None
+
+    def empty(self):
+        return not any((self.name, self.pigment, self.normal, self.finish, self.interior,
+                        self.filter, self.transmit))
+
+    def expr(self):
+        if self.name and not any((self.pigment, self.normal, self.finish, self.interior)):
+            return self.name
+        args = [self.pigment or "White"]
+        for key in ("normal", "finish", "interior", "filter", "transmit"):
+            value = getattr(self, key)
+            if value:
+                args.append(f"{key}={value}")
+        return f"texture({', '.join(args)})"
+
+
+# ---------------------------------------------------------------------------
+# Converter
+# ---------------------------------------------------------------------------
+
+class Converter:
+    def __init__(self, text, source_name, include_resolver=None):
+        self.tokens = tokenize(text)
+        self.pos = 0
+        self.lines = []
+        self.indent = 0
+        self.collect = []         # inside an object macro: append shapes to _shapes
+        self.macros = {}          # name -> "shapes" or "value"
+        self.source_name = source_name
+        self.include_resolver = include_resolver or (lambda name: None)
+        self.includes = []        # (pov include path, converted .py name)
+        self.unsupported = 0
+
+    # -- token helpers --------------------------------------------------------
+
+    def peek(self, offset=0):
+        return self.tokens[min(self.pos + offset, len(self.tokens) - 1)]
+
+    def next(self):
+        t = self.tokens[self.pos]
+        if t.kind != "eof":
+            self.pos += 1
+        return t
+
+    def at(self, *values):
+        t = self.peek()
+        return t.kind in ("id", "op", "dir") and t.value in values
+
+    def accept(self, *values):
+        if self.at(*values):
+            return self.next()
+        return None
+
+    def expect(self, value):
+        t = self.next()
+        if t.value != value:
+            raise PovError(f"expected '{value}' but found '{t.value or 'end of file'}'", t.line)
+        return t
+
+    def skip_block(self):
+        """Skip a { ... } block (or nothing if there is none)."""
+        if not self.accept("{"):
+            return
+        depth = 1
+        while depth:
+            t = self.next()
+            if t.kind == "eof":
+                raise PovError("missing '}'", t.line)
+            if t.value == "{":
+                depth += 1
+            elif t.value == "}":
+                depth -= 1
+
+    def inline_directive(self):
+        """Directives inside a block: take #if's first branch, skip the rest."""
+        t = self.peek()
+        if t.kind != "dir":
+            return False
+        self.next()
+        if t.value in ("#if", "#ifdef", "#ifndef", "#while"):
+            self.paren_expr() if t.value in ("#if", "#while") else self.skip_parens()
+            self.inline_ifs = getattr(self, "inline_ifs", 0) + 1
+            self.note(f"{t.value} inside a block (using its first branch)", t.line)
+        elif t.value in ("#else", "#elseif"):
+            depth = 0
+            while True:
+                n = self.next()
+                if n.kind == "eof":
+                    break
+                if n.value in ("#if", "#ifdef", "#ifndef", "#while", "#for", "#switch", "#macro"):
+                    depth += 1
+                elif n.value == "#end":
+                    if depth == 0:
+                        break
+                    depth -= 1
+        elif t.value == "#end":
+            pass
+        elif t.value in ("#declare", "#local"):
+            self.declare(t.line)
+        else:
+            while self.peek().line == t.line and self.peek().kind != "eof":
+                if self.next().value == ";":
+                    break
+        return True
+
+    def skip_parens(self):
+        self.expect("(")
+        depth = 1
+        while depth:
+            v = self.next().value
+            depth += {"(": 1, ")": -1}.get(v, 0)
+
+    def emit(self, text):
+        self.lines.append("    " * self.indent + text)
+
+    def note(self, what, line):
+        self.unsupported += 1
+        self.emit(f"# Not supported yet: {what} (line {line})")
+
+    # -- top level ------------------------------------------------------------
+
+    def convert(self):
+        name = self.source_name
+        self.emit(GENERATED.format(name=name))
+        self.emit("# Edits here are replaced the next time the .pov file is converted.")
+        if name.lower().endswith(".pov"):
+            self.emit("")
+            self.emit("# POV-Ray's lights, finish and colours")
+            self.emit('settings(falloff="none")')
+            self.emit("default(finish=finish(ambient=0.1, diffuse=0.6))")
+            self.emit('render(look="standard")')
+        self.emit("")
+        header = len(self.lines)
+        self.statements(())
+        missing = self.missing_names()
+        if missing:
+            block = ["# Names from POV-Ray include files that RayScript doesn't have yet;",
+                     "# they are left out of the scene:"]
+            block += [f'{n} = Missing("{n}")' for n in missing] + [""]
+            self.lines[header:header] = block
+        return "\n".join(self.lines) + "\n"
+
+    def missing_names(self):
+        """Names used but never declared here and unknown to RayScript."""
+        from .language import namespace
+        known = set(namespace()) | set(CONSTANTS) | set(FUNCTIONS) | {"_shapes"}
+        declared, used = set(), set()
+        assign = re.compile(r"^\s*(?:def\s+(\w+)|for\s+(\w+)\s+in|(\w+)(?:\[.*\])?\s*=[^=])")
+        for line in self.lines:
+            if line.lstrip().startswith("#"):
+                continue
+            m = assign.match(line)
+            if m:
+                declared.add(next(g for g in m.groups() if g))
+            if line.lstrip().startswith("def "):
+                inside = line[line.index("(") + 1:line.rindex(")")]
+                declared.update(p.strip() for p in inside.split(",") if p.strip())
+            code = re.sub(r'"(?:[^"\\]|\\.)*"', "", line)
+            for m in re.finditer(r"(?<![.\w])([A-Za-z_]\w*)", code):
+                if not re.match(r"\s*=(?!=)", code[m.end():]):  # not an assignment
+                    used.add(m.group(1))
+        keywords = {"if", "else", "elif", "while", "for", "in", "def", "return", "and", "or",
+                    "not", "True", "False", "None", "pass", "int", "float", "str", "len",
+                    "sum", "tuple", "range", "globals", "ord", "chr", "abs", "min", "max",
+                    "round", "pow", "c", "_"}
+        return sorted(n for n in used - declared - known - keywords if not n.startswith("__"))
+
+    def statements(self, stop):
+        start = len(self.lines)
+        while True:
+            t = self.peek()
+            if t.kind == "eof" or (t.kind == "dir" and t.value in stop):
+                break
+            self.statement()
+        if len(self.lines) == start:
+            self.emit("pass")
+
+    def statement(self):
+        t = self.peek()
+        if t.kind == "dir":
+            return self.directive()
+        v = t.value
+        if self.accept(";"):
+            return None
+        if v in SHAPES or v in CSG or v == "object":
+            expr = self.object()
+            if expr:
+                self.add_shape(expr)
+            return None
+        if v in UNSUPPORTED_SHAPES:
+            self.next()
+            self.skip_block()
+            return self.note(v, t.line)
+        handler = {
+            "camera": self.camera, "light_source": self.light_source,
+            "background": self.background, "sky_sphere": self.sky_sphere, "fog": self.fog,
+            "global_settings": self.global_settings,
+        }.get(v)
+        if handler:
+            self.next()
+            return handler(t.line)
+        if t.kind == "id" and self.peek(1).value == "(" and v in self.macros:
+            expr = self.expression()
+            if self.macros[v] == "shapes" or not self.collect:
+                self.add_shape(expr)
+            else:
+                self.emit(f"return {expr}")
+            return None
+        if self.collect and t.kind in ("id", "num", "op"):
+            # A macro ending in a value: return it.
+            self.emit(f"return {self.expression()}")
+            return None
+        self.next()
+        if self.at("{"):
+            self.skip_block()
+        return self.note(v, t.line)
+
+    def add_shape(self, expr):
+        if self.collect and self.collect[-1]:
+            self.emit(f"_shapes.append({expr})")
+        else:
+            self.emit(expr)
+
+    # -- directives -----------------------------------------------------------
+
+    def directive(self):
+        t = self.next()
+        d = t.value
+        if d in ("#declare", "#local"):
+            return self.declare(t.line)
+        if d == "#macro":
+            return self.macro()
+        if d == "#while":
+            cond = self.paren_expr()
+            self.emit(f"while {cond}:")
+            return self.block(("#end",), end=True)
+        if d == "#for":
+            self.expect("(")
+            var = py_name(self.next().value)
+            self.expect(",")
+            a = self.expression()
+            self.expect(",")
+            b = self.expression()
+            step = None
+            if self.accept(","):
+                step = self.expression()
+            self.expect(")")
+            args = f"{a}, {b}" + (f", {step}" if step else "")
+            self.emit(f"for {var} in frange({args}):")
+            return self.block(("#end",), end=True)
+        if d in ("#if", "#ifdef", "#ifndef"):
+            if d == "#if":
+                cond = self.paren_expr()
+            else:
+                self.expect("(")
+                name = py_name(self.next().value)
+                self.expect(")")
+                cond = f"{'' if d == '#ifdef' else 'not '}'{name}' in globals()"
+            self.emit(f"if {cond}:")
+            self.block(("#else", "#elseif", "#end"))
+            while True:
+                t = self.next()
+                if t.value == "#end":
+                    break
+                if t.value == "#elseif":
+                    self.emit(f"elif {self.paren_expr()}:")
+                    self.block(("#else", "#elseif", "#end"))
+                else:
+                    self.emit("else:")
+                    self.block(("#end",))
+            return None
+        if d == "#switch":
+            return self.switch()
+        if d == "#include":
+            return self.include(t.line)
+        if d == "#default":
+            return self.default(t.line)
+        if d in ("#version", "#debug", "#warning", "#error", "#undef", "#render",
+                 "#statistics", "#fclose", "#fopen", "#read", "#write"):
+            # Consume the rest of the directive (up to ';' or the next line).
+            line = t.line
+            while self.peek().line == line and self.peek().kind != "eof":
+                if self.next().value == ";":
+                    break
+            return None
+        if d == "#break":
+            return None
+        raise PovError(f"unexpected {d}", t.line)
+
+    def block(self, stop, end=False):
+        self.indent += 1
+        self.statements(stop)
+        self.indent -= 1
+        if end:
+            self.expect("#end")
+
+    def paren_expr(self):
+        self.expect("(")
+        e = self.expression()
+        self.expect(")")
+        return e
+
+    def declare(self, line):
+        name = py_name(self.next().value)
+        target = name
+        if self.accept("["):
+            target = f"{name}[int({self.expression()})]"
+            self.expect("]")
+        self.expect("=")
+        value = self.value()
+        self.accept(";")
+        if value is not None:
+            self.emit(f"{target} = {value}")
+
+    def value(self):
+        """The right-hand side of #declare: an object, texture part, array or expression."""
+        t = self.peek()
+        v = t.value
+        if v in SHAPES or v in CSG or v == "object":
+            return self.object()
+        if v in UNSUPPORTED_SHAPES:
+            self.next()
+            self.skip_block()
+            self.note(v, t.line)
+            return "union(sphere((0, 0, 0), 0.001), no_image=True, no_shadow=True)"
+        if v in ("texture", "material"):
+            self.next()
+            look = _Look()
+            (self.texture_block if v == "texture" else self.material_block)(look)
+            return look.expr()
+        if v == "pigment":
+            self.next()
+            expr, _, _ = self.pigment_block()
+            return expr
+        if v == "normal":
+            self.next()
+            return self.normal_block()
+        if v == "finish":
+            self.next()
+            return self.finish_block()
+        if v == "interior":
+            self.next()
+            return self.interior_block()
+        if v == "media":
+            self.next()
+            return self.media_block()
+        if v in ("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "srgb"):
+            rgb, _, _ = self.color()
+            return rgb
+        if v == "array":
+            return self.array()
+        if v in ("camera", "light_source", "transform", "spline", "function", "density",
+                 "color_map", "colour_map", "pigment_map", "normal_map", "slope_map",
+                 "texture_map", "density_map", "fog", "rainbow", "sky_sphere"):
+            self.next()
+            if self.at("{"):
+                self.skip_block()
+            self.note(f"#declare of {v}", t.line)
+            return "None"
+        return self.expression()
+
+    def array(self):
+        self.expect("array")
+        sizes = []
+        while self.accept("["):
+            sizes.append(self.expression())
+            self.expect("]")
+        if self.at("{"):
+            return self.array_init()
+        expr = "None"
+        for size in reversed(sizes):
+            expr = f"[{expr} for _ in range(int({size}))]"
+        return expr
+
+    def array_init(self):
+        self.expect("{")
+        items = []
+        while not self.at("}"):
+            items.append(self.array_init() if self.at("{") else self.value())
+            self.accept(",")
+        self.expect("}")
+        return f"[{', '.join(items)}]"
+
+    def macro(self):
+        name = py_name(self.next().value)
+        self.expect("(")
+        params = []
+        while not self.at(")"):
+            params.append(py_name(self.next().value))
+            self.accept(",")
+        self.expect(")")
+        kind = self.macro_kind()
+        self.macros[name] = kind
+        self.emit(f"def {name}({', '.join(params)}):")
+        self.indent += 1
+        if kind == "shapes":
+            self.emit("_shapes = []")
+        self.collect.append(kind == "shapes")
+        self.statements(("#end",))
+        self.collect.pop()
+        if kind == "shapes":
+            self.emit("return _shapes")
+        self.indent -= 1
+        self.expect("#end")
+        self.emit("")
+
+    def macro_kind(self):
+        """Look ahead: does the macro make objects or give a value?"""
+        depth = 0
+        i = self.pos
+        while i < len(self.tokens):
+            t = self.tokens[i]
+            if t.kind == "dir" and t.value in ("#macro", "#while", "#for", "#if", "#ifdef",
+                                               "#ifndef", "#switch"):
+                depth += 1
+            elif t.kind == "dir" and t.value == "#end":
+                if depth == 0:
+                    return "value"
+                depth -= 1
+            elif t.value in SHAPES or t.value in CSG or t.value in ("object", "light_source"):
+                return "shapes"
+            elif t.value in self.macros and self.macros[t.value] == "shapes":
+                return "shapes"
+            i += 1
+        return "value"
+
+    def switch(self):
+        subject = self.paren_expr()
+        first = True
+        while True:
+            t = self.next()
+            if t.value == "#end":
+                break
+            if t.value == "#case":
+                cond = f"{subject} == {self.paren_expr()}"
+            elif t.value == "#range":
+                self.expect("(")
+                lo = self.expression()
+                self.expect(",")
+                hi = self.expression()
+                self.expect(")")
+                cond = f"{lo} <= {subject} <= {hi}"
+            elif t.value == "#else":
+                cond = None
+            else:
+                raise PovError(f"unexpected {t.value} in #switch", t.line)
+            self.emit("else:" if cond is None else f"{'if' if first else 'elif'} {cond}:")
+            first = False
+            self.block(("#case", "#range", "#else", "#end", "#break"))
+            self.accept("#break")
+
+    def include(self, line):
+        t = self.next()
+        name = t.value.strip('"')
+        base = os.path.basename(name).lower()
+        if base in BUILT_IN_INCLUDES:
+            self.emit(f"# {name}: built into RayScript")
+            return
+        path = self.include_resolver(name)
+        if path:
+            py = converted_name(path)
+            self.includes.append((path, py))
+            self.emit(f'include("{py}")')
+        elif base in STANDARD_INCLUDES:
+            self.emit(f"# {name}: POV-Ray's standard include; names from it may be missing")
+        else:
+            self.note(f'#include "{name}" (file not found)', line)
+
+    def default(self, line):
+        self.expect("{")
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            if t.value == "finish":
+                self.emit(f"default(finish={self.finish_block()})")
+            elif t.value == "texture":
+                look = _Look()
+                self.texture_block(look)
+                if look.finish:
+                    self.emit(f"default(finish={look.finish})")
+            else:
+                self.skip_block()
+
+    # -- expressions ------------------------------------------------------------
+
+    def item(self):
+        """One value in a list where commas are optional: '<' and '>' only make vectors."""
+        return self.expression(no_gt="all")
+
+    def expression(self, no_gt=False):
+        cond = self.or_expr(no_gt)
+        if self.accept("?"):
+            a = self.expression(no_gt)
+            self.expect(":")
+            b = self.expression(no_gt)
+            return f"({a} if {cond} else {b})"
+        return cond
+
+    def or_expr(self, no_gt):
+        e = self.and_expr(no_gt)
+        while self.accept("|"):
+            e = f"({e} or {self.and_expr(no_gt)})"
+        return e
+
+    def and_expr(self, no_gt):
+        e = self.cmp_expr(no_gt)
+        while self.accept("&"):
+            e = f"({e} and {self.cmp_expr(no_gt)})"
+        return e
+
+    def cmp_expr(self, no_gt):
+        e = self.add_expr(no_gt)
+        if no_gt == "all":
+            return e
+        ops = ("=", "!=", "<", "<=", ">=") + (() if no_gt else (">",))
+        while self.at(*ops):
+            op = self.next().value
+            e = f"({e} {'==' if op == '=' else op} {self.add_expr(no_gt)})"
+        return e
+
+    def add_expr(self, no_gt):
+        e = self.mul_expr(no_gt)
+        while self.at("+", "-"):
+            op = self.next().value
+            e = f"{e} {op} {self.mul_expr(no_gt)}"
+        return e
+
+    def mul_expr(self, no_gt):
+        e = self.unary(no_gt)
+        while self.at("*", "/"):
+            op = self.next().value
+            e = f"{e} {op} {self.unary(no_gt)}"
+        return e
+
+    def unary(self, no_gt):
+        if self.accept("-"):
+            return f"-{self.unary(no_gt)}"
+        if self.accept("+"):
+            return self.unary(no_gt)
+        if self.accept("!"):
+            return f"(not {self.unary(no_gt)})"
+        return self.postfix(no_gt)
+
+    def postfix(self, no_gt):
+        e = self.primary(no_gt)
+        while self.at(".") and self.peek(1).kind == "id":
+            self.next()
+            comp = self.next().value
+            index = COMPONENTS.get(comp)
+            e = f"{e}[{index}]" if index is not None else f"(sum({e}[:3]) / 3)"
+        return e
+
+    def args(self):
+        self.expect("(")
+        out = []
+        while not self.at(")"):
+            out.append(self.expression())
+            self.accept(",")
+        self.expect(")")
+        return out
+
+    def primary(self, no_gt):
+        t = self.peek()
+        if t.kind == "num":
+            self.next()
+            return t.value if not t.value.startswith(".") else "0" + t.value
+        if t.kind == "str":
+            self.next()
+            return t.value
+        if self.accept("("):
+            e = self.expression()
+            self.expect(")")
+            return f"({e})"
+        if self.accept("<"):
+            parts = [self.expression(no_gt=True)]
+            while self.accept(","):
+                parts.append(self.expression(no_gt=True))
+            self.expect(">")
+            return f"({', '.join(parts)})" if len(parts) == 2 else f"vec({', '.join(parts)})"
+        if t.value in ("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "srgb", "srgbf",
+                       "srgbt", "srgbft", "red", "green", "blue"):
+            rgb, _, _ = self.color()
+            return rgb
+        if t.kind != "id":
+            raise PovError(f"unexpected '{t.value or 'end of file'}' in an expression", t.line)
+        self.next()
+        name = t.value
+        if self.at("("):
+            args = self.args()
+            return self.call(name, args, t.line)
+        if self.at("["):
+            index = []
+            while self.accept("["):
+                index.append(f"[int({self.expression()})]")
+                self.expect("]")
+            return py_name(name) + "".join(index)
+        if name in CONSTANTS:
+            return CONSTANTS[name]
+        return py_name(name)
+
+    def call(self, name, args, line):
+        joined = ", ".join(args)
+        if name in self.macros or name not in FUNCTIONS and name not in (
+                "sqr", "div", "str", "concat", "strlen", "val", "defined", "dimension_size",
+                "vstr", "substr", "strupr", "strlwr", "asc", "bitwise_and", "bitwise_or",
+                "bitwise_xor", "inside", "trace", "max_extent", "min_extent", "file_exists",
+                "dimensions", "now"):
+            return f"{py_name(name)}({joined})"
+        if name == "sqr":
+            return f"({args[0]}) ** 2"
+        if name == "div":
+            return f"int(({args[0]}) / ({args[1]}))"
+        if name == "str":
+            return f"str({args[0]})"
+        if name == "concat":
+            return " + ".join(f"str({a})" for a in args)
+        if name == "strlen":
+            return f"len({args[0]})"
+        if name == "val":
+            return f"float({args[0]})"
+        if name == "asc":
+            return f"ord({args[0]})"
+        if name in ("strupr", "strlwr"):
+            return f"str({args[0]}).{'upper' if name == 'strupr' else 'lower'}()"
+        if name == "substr":
+            return f"str({args[0]})[int({args[1]}) - 1:int({args[1]}) - 1 + int({args[2]})]"
+        if name == "dimension_size":
+            return f"len({args[0]})"
+        if name == "file_exists":
+            return "False"
+        if name in FUNCTIONS:
+            return f"{name}({joined})"
+        self.note(f"the function {name}()", line)
+        return "0"
+
+    def color(self):
+        """A colour: returns (rgb expression, filter expression, transmit expression)."""
+        self.accept("color", "colour")
+        t = self.peek()
+        filt = trans = None
+        if t.value in ("rgb", "rgbf", "rgbt", "rgbft", "srgb", "srgbf", "srgbt", "srgbft"):
+            self.next()
+            kind = t.value.lstrip("s")
+            e = self.unary(False)
+            if kind == "rgb":
+                rgb = e
+            else:
+                size = len(kind)  # rgbf, rgbt: 4 numbers; rgbft: 5
+                parts = f"color_parts({e}, {size})"
+                rgb = f"{parts}[:3]"
+                if kind in ("rgbf", "rgbft"):
+                    filt = f"{parts}[3]"
+                if kind == "rgbt":
+                    trans = f"{parts}[3]"
+                if kind == "rgbft":
+                    trans = f"{parts}[4]"
+            if t.value.startswith("s"):
+                rgb = f"tuple(c ** 2.2 for c in {rgb})"
+        elif t.value in ("red", "green", "blue", "filter", "transmit"):
+            parts = {"red": "0", "green": "0", "blue": "0"}
+            while self.at("red", "green", "blue", "filter", "transmit"):
+                key = self.next().value
+                value = self.unary(False)
+                if key == "filter":
+                    filt = value
+                elif key == "transmit":
+                    trans = value
+                else:
+                    parts[key] = value
+            rgb = f"({parts['red']}, {parts['green']}, {parts['blue']})"
+        else:
+            rgb = self.add_expr(False)
+        while self.at("filter", "transmit"):
+            key = self.next().value
+            value = self.unary(False)
+            if key == "filter":
+                filt = value
+            else:
+                trans = value
+        return rgb, filt, trans
+
+    # -- objects ------------------------------------------------------------------
+
+    def vector(self):
+        return self.expression()
+
+    def object(self):
+        """An object as a RayScript expression, or None if it isn't supported."""
+        t = self.next()
+        kind = t.value
+        self.expect("{")
+        expr = self.shape_head(kind, t.line)
+        transforms, look, flags, extra = [], _Look(), [], []
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            m = self.peek()
+            if m.kind == "eof":
+                raise PovError("missing '}'", t.line)
+            if self.modifier(transforms, look, flags, extra, kind):
+                continue
+            # An unknown word: skip it and what belongs to it.
+            self.next()
+            if self.at("{"):
+                self.skip_block()
+            self.note(f"{m.value} in {kind}", m.line)
+        inverse = "inverse" in flags
+        flags = [f for f in flags if f != "inverse"]
+        self.last_inverse = inverse
+        if expr is None:
+            return None
+        if inverse and kind == "plane":
+            expr = re.sub(r"^plane\((.*), ([^,]*)\)$", r"plane(-vec(\1), -(\2))", expr)
+            self.last_inverse = False
+        elif inverse and kind != "plane":
+            self.note(f"inverse on a {kind} outside an intersection", t.line)
+        # In an intersection, an inverted child cuts instead: A and not B = A minus B.
+        cutters = [c for tag, c in (e if isinstance(e, tuple) else (None, e) for e in extra)
+                   if tag == "inverse"]
+        extra = [e for e in extra if not isinstance(e, tuple)]
+        if extra:
+            expr = expr[:-1] + (", " if not expr.endswith("()") else "") + ", ".join(extra) + ")"
+        if cutters:
+            expr = f"difference({expr}, {', '.join(cutters)})"
+            kind = "difference"
+        kwargs = []
+        if not look.empty():
+            kwargs.append(f"material={look.expr()}")
+        kwargs += [f"{f}=True" for f in flags]
+        if kwargs:
+            if kind == "object" or expr.endswith("]"):
+                expr = f"union({expr}, {', '.join(kwargs)})"
+            else:
+                expr = expr[:-1] + (", " if not expr.endswith("()") else "") + ", ".join(kwargs) + ")"
+        for op, value in transforms:
+            expr += f".{op}({value})"
+        return expr
+
+    def modifier(self, transforms, look, flags, extra, kind):
+        t = self.peek()
+        v = t.value
+        if v in ("translate", "rotate", "scale"):
+            self.next()
+            transforms.append((v, self.vector()))
+        elif v == "matrix":
+            self.next()
+            self.expression()
+            self.note("matrix", t.line)
+        elif v == "transform":
+            self.next()
+            if self.at("{"):
+                self.expect("{")
+                while not self.accept("}"):
+                    op = self.next().value
+                    if op in ("translate", "rotate", "scale"):
+                        transforms.append((op, self.vector()))
+                    else:
+                        self.skip_block() if self.at("{") else self.expression()
+            else:
+                self.next()
+                self.note("a declared transform", t.line)
+        elif v == "texture":
+            self.next()
+            self.texture_block(look)
+        elif v == "material":
+            self.next()
+            self.material_block(look)
+        elif v == "pigment":
+            self.next()
+            look.pigment, f, tr = self.pigment_block()
+            look.filter = look.filter or f
+            look.transmit = look.transmit or tr
+        elif v == "normal":
+            self.next()
+            look.normal = self.normal_block()
+        elif v == "finish":
+            self.next()
+            look.finish = self.finish_block()
+        elif v == "interior":
+            self.next()
+            look.interior = self.interior_block()
+        elif v in ("no_shadow", "no_image", "no_reflection"):
+            self.next()
+            flags.append(v)
+        elif v == "open":
+            self.next()
+            if kind in ("cylinder", "cone", "sor"):
+                extra.append("open=True")
+        elif v in ("hollow", "sturm", "smooth", "double_illuminate", "no_radiosity",
+                   "inverse", "split_union", "cutaway_textures", "uv_mapping", "hierarchy"):
+            self.next()
+            if self.at("on", "off", "true", "false", "yes", "no") or self.peek().kind == "num":
+                self.next()
+            if v == "inverse":
+                flags.append("inverse")
+        elif v in ("bounded_by", "photons", "radiosity", "interior_texture", "uv_vectors"):
+            self.next()
+            self.skip_block()
+        elif v == "clipped_by":
+            self.next()
+            self.skip_block()
+            self.note("clipped_by", t.line)
+        elif v == "light_source":
+            self.next()
+            self.light_source(t.line)
+        elif kind in CSG and (v in SHAPES or v in CSG or v == "object"):
+            child = self.object()
+            if child and kind == "intersection" and self.last_inverse:
+                extra.append(("inverse", child))
+            elif child:
+                extra.append(child)
+        elif kind in CSG and v in UNSUPPORTED_SHAPES:
+            self.next()
+            self.skip_block()
+            self.note(v, t.line)
+        elif kind in CSG and t.kind == "id" and v in self.macros:
+            extra.append(self.expression())
+        else:
+            return False
+        return True
+
+    def more(self):
+        """Another item follows (POV-Ray's commas are optional before a vector)."""
+        return bool(self.accept(",")) or self.at("<")
+
+    def shape_head(self, kind, line):
+        """The shape's own values, up to its modifiers."""
+        e = self.item
+        if kind == "sphere":
+            c = e(); self.accept(","); r = e()
+            return f"sphere({c}, {r})"
+        if kind == "box":
+            a = e(); self.accept(","); b = e()
+            return f"box({a}, {b})"
+        if kind == "cylinder":
+            a = e(); self.accept(","); b = e(); self.accept(","); r = e()
+            return f"cylinder({a}, {b}, {r})"
+        if kind == "cone":
+            a = e(); self.accept(","); ra = e(); self.accept(",")
+            b = e(); self.accept(","); rb = e()
+            return f"cone({a}, {ra}, {b}, {rb})"
+        if kind == "torus":
+            big = e(); self.accept(","); small = e()
+            return f"torus({big}, {small})"
+        if kind == "plane":
+            n = e(); self.accept(","); d = e()
+            return f"plane({n}, {d})"
+        if kind == "disc":
+            c = e(); self.accept(","); n = e(); self.accept(","); r = e()
+            hole = ""
+            if self.accept(","):
+                hole = f", {e()}"
+            return f"disc({c}, {n}, {r}{hole})"
+        if kind in ("triangle", "smooth_triangle"):
+            pts = [e()]
+            while self.more():
+                pts.append(e())
+            if kind == "smooth_triangle":
+                pts = pts[0::2]
+            return f"triangle({', '.join(pts)})"
+        if kind == "polygon":
+            e(); self.accept(",")
+            pts = [e()]
+            while self.more():
+                pts.append(e())
+            return f"polygon({', '.join(self.to_3d(p) for p in pts)})"
+        if kind == "prism":
+            sweep, spline = "linear", "linear"
+            while self.at(*SPLINE_WORDS, "linear_sweep", "conic_sweep"):
+                w = self.next().value
+                if w.endswith("_sweep"):
+                    sweep = w[:-6]
+                else:
+                    spline = SPLINE_WORDS[w]
+            h1 = e(); self.accept(","); h2 = e(); self.accept(","); e()
+            pts = []
+            while self.more():
+                pts.append(e())
+            args = f"{h1}, {h2}, [{', '.join(pts)}]"
+            if spline != "linear":
+                args += f', spline="{spline}"'
+            if sweep != "linear":
+                args += f', sweep="{sweep}"'
+            return f"prism({args})"
+        if kind in ("lathe", "sor"):
+            spline = "linear"
+            while self.at(*SPLINE_WORDS):
+                spline = SPLINE_WORDS[self.next().value]
+            e()
+            pts = []
+            while self.more():
+                pts.append(e())
+            if kind == "sor":
+                return f"sor([{', '.join(pts)}])"
+            return f"lathe([{', '.join(pts)}]" + (f', spline="{spline}")' if spline != "linear" else ")")
+        if kind == "sphere_sweep":
+            spline = "linear"
+            while self.at(*SPLINE_WORDS):
+                spline = SPLINE_WORDS[self.next().value]
+            e()
+            pts = []
+            while self.more():
+                c = e(); self.accept(","); r = e()
+                pts.append(f"(*{c}, {r})")
+            if self.accept("tolerance"):
+                e()
+            return f"sphere_sweep([{', '.join(pts)}]" + (f', spline="{spline}")' if spline != "linear" else ")")
+        if kind == "superellipsoid":
+            v = e()
+            return f"superellipsoid(*{v})"
+        if kind == "height_field":
+            if self.at("function"):
+                self.next()
+                self.skip_block()
+                self.note("height_field with a function", line)
+                return None
+            self.accept("gif", "tga", "pot", "png", "pgm", "ppm", "jpeg", "tiff", "exr",
+                        "hdr", "sys", "iff")
+            path = self.next().value
+            args = [path]
+            while self.at("smooth", "water_level"):
+                if self.next().value == "water_level":
+                    args.append(f"water_level={e()}")
+            return f"height_field({', '.join(args)})"
+        if kind == "text":
+            self.accept("ttf", "internal")
+            font = self.next().value
+            string = e(); self.accept(",")
+            thickness = e(); self.accept(",")
+            e()  # offset
+            return f"text({string}, thickness={thickness}, font={font})"
+        if kind == "mesh":
+            return self.mesh_triangles()
+        if kind == "mesh2":
+            return self.mesh2()
+        if kind in CSG:
+            return f"{kind}()"
+        if kind == "object":
+            t = self.peek()
+            if t.value in SHAPES or t.value in CSG or t.value == "object":
+                return self.object() or None
+            if t.value in UNSUPPORTED_SHAPES:
+                self.next()
+                self.skip_block()
+                self.note(t.value, t.line)
+                return None
+            return self.expression()
+        raise PovError(f"unknown object {kind}", line)
+
+    def to_3d(self, p):
+        """POV-Ray's polygon takes 2D points in the x-y plane, too."""
+        if p.startswith("(") and p.count(",") == 1:
+            return f"(*{p}, 0)"
+        return p
+
+    def mesh_triangles(self):
+        tris = []
+        while self.at("triangle", "smooth_triangle"):
+            kind = self.next().value
+            self.expect("{")
+            pts = [self.item()]
+            while self.more():
+                pts.append(self.item())
+            if kind == "smooth_triangle":
+                pts = pts[0::2]
+            while not self.accept("}"):
+                self.next()
+                self.skip_block()
+            tris.append(pts)
+        verts = [p for tri in tris for p in tri]
+        faces = [f"({3 * i}, {3 * i + 1}, {3 * i + 2})" for i in range(len(tris))]
+        return f"mesh2([{', '.join(verts)}], [{', '.join(faces)}])"
+
+    def mesh2(self):
+        verts, faces = "[]", "[]"
+        while self.at("vertex_vectors", "normal_vectors", "uv_vectors", "texture_list",
+                      "face_indices", "normal_indices", "uv_indices", "inside_vector"):
+            part = self.next().value
+            if part == "inside_vector":
+                self.expression()
+                continue
+            self.expect("{")
+            if part in ("vertex_vectors", "face_indices"):
+                self.item()
+                items = []
+                while self.more():
+                    items.append(self.item())
+                    if part == "face_indices" and self.peek().kind == "num":
+                        self.item()  # texture index
+                if part == "vertex_vectors":
+                    verts = f"[{', '.join(items)}]"
+                else:
+                    faces = f"[{', '.join(items)}]"
+                self.expect("}")
+            else:
+                depth = 1
+                while depth:
+                    t = self.next()
+                    depth += {"{": 1, "}": -1}.get(t.value, 0)
+        return f"mesh2({verts}, {faces})"
+
+    # -- texture blocks ---------------------------------------------------------------
+
+    def texture_block(self, look):
+        self.expect("{")
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            v = t.value
+            if v == "pigment":
+                look.pigment, f, tr = self.pigment_block()
+                look.filter = look.filter or f
+                look.transmit = look.transmit or tr
+            elif v == "normal":
+                look.normal = self.normal_block()
+            elif v == "finish":
+                look.finish = self.finish_block()
+            elif v in ("translate", "rotate", "scale"):
+                self.expression()
+            elif t.kind == "id" and not self.at("{"):
+                look.name = py_name(v)
+            else:
+                self.skip_block()
+                self.note(f"{v} in texture", t.line)
+
+    def material_block(self, look):
+        self.expect("{")
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            if t.value == "texture":
+                self.texture_block(look)
+            elif t.value == "interior":
+                look.interior = self.interior_block()
+            elif t.kind == "id" and not self.at("{"):
+                look.name = py_name(t.value)
+            else:
+                self.skip_block()
+
+    def pattern_mods(self, kw):
+        """Modifiers of a pattern; returns True if one was read."""
+        t = self.peek()
+        v = t.value
+        if v in ("color_map", "colour_map"):
+            self.next()
+            kw["color_map"] = self.color_map()
+        elif v in ("turbulence", "octaves", "omega", "lambda", "frequency", "phase"):
+            self.next()
+            value = self.expression()
+            if v == "turbulence" and value.startswith("vec("):
+                value = f"{value}[0]"
+            kw["lambda_" if v == "lambda" else v] = value
+        elif v in ("scale", "rotate", "translate"):
+            self.next()
+            value = self.expression()
+            if v in kw:
+                self.note(f"a second {v} in a pattern", t.line)
+            else:
+                kw[v] = value
+        elif v in ("ramp_wave", "triangle_wave", "sine_wave", "scallop_wave", "cubic_wave",
+                   "poly_wave", "noise_generator"):
+            self.next()
+            if self.peek().kind == "num":
+                self.next()
+        elif v in ("warp", "pigment_map", "normal_map", "slope_map", "density_map", "quick_color",
+                   "quick_colour"):
+            self.next()
+            if v.startswith("quick_col"):
+                self.color()
+            else:
+                self.skip_block()
+                if v == "warp":
+                    self.note("warp", t.line)
+        else:
+            return False
+        return True
+
+    @staticmethod
+    def pattern_call(name, first, kw):
+        args = list(first)
+        args += [f"{k}={v}" for k, v in kw.items()]
+        return f"{name}({', '.join(args)})"
+
+    def pigment_block(self):
+        self.expect("{")
+        expr, filt, trans, kw, name, first = None, None, None, {}, None, []
+        quick = None
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.peek()
+            v = t.value
+            if v in ("quick_color", "quick_colour"):
+                self.next()
+                quick = self.color()[0]  # POV-Ray's preview colour: used if nothing else
+                continue
+            if expr is None and name is None and (v in PATTERNS or v in PATTERN_FALLBACKS):
+                self.next()
+                if v in PATTERN_FALLBACKS:
+                    self.note(f"the {v} pattern (using {PATTERN_FALLBACKS[v]})", t.line)
+                    v = PATTERN_FALLBACKS[v]
+                    if self.at("{"):
+                        self.skip_block()
+                name = v
+                if v == "checker" or v == "brick":
+                    colors = []
+                    while self.at("color", "colour", "rgb", "rgbf", "rgbt", "rgbft") or (
+                            self.peek().kind == "id" and self.peek().value not in (
+                                "scale", "rotate", "translate", "turbulence", "brick_size",
+                                "mortar", "color_map", "colour_map")) and len(colors) < 2:
+                        colors.append(self.color()[0])
+                        self.accept(",")
+                    first = colors
+                elif v == "gradient":
+                    first = [self.expression()]
+                elif v == "image_map":
+                    self.expect("{")
+                    self.accept("gif", "tga", "iff", "ppm", "pgm", "png", "jpeg", "tiff",
+                                "sys", "exr", "hdr")
+                    first = [self.next().value]
+                    while not self.accept("}"):
+                        w = self.next().value
+                        if w == "map_type":
+                            mt = self.expression()
+                            kw["map_type"] = {"0": '"planar"', "1": '"spherical"',
+                                              "2": '"cylindrical"'}.get(mt, '"planar"')
+                        elif w == "interpolate":
+                            self.expression()
+                        elif w in ("filter", "transmit"):
+                            if self.peek().value == "all":
+                                self.next()
+                            self.expression()
+                        elif w == "once":
+                            pass
+                continue
+            if name == "brick" and v in ("brick_size", "mortar"):
+                self.next()
+                value = self.expression()
+                kw[v] = f"({value})[:2]" if v == "brick_size" else value
+                continue
+            if name and self.pattern_mods(kw):
+                continue
+            if expr is None and name is None and t.kind == "id" and v in ("scale", "rotate", "translate"):
+                self.next()
+                self.expression()
+                continue
+            if expr is None and name is None:
+                expr, filt, trans = self.color()
+                continue
+            self.next()
+            if self.at("{"):
+                self.skip_block()
+            self.note(f"{v} in pigment", t.line)
+        if name:
+            expr = self.pattern_call(name, first, kw)
+        return expr or quick or "White", filt, trans
+
+    def color_map(self):
+        self.expect("{")
+        stops = []
+        while not self.accept("}"):
+            if not self.accept("["):
+                self.next()
+                continue
+            positions = [self.expression()]
+            if not self.at("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "red",
+                           "green", "blue") and self.peek().kind in ("num", "op") and not self.at("<"):
+                self.accept(",")
+                positions.append(self.expression())
+            self.accept(",")
+            colors = [self.color()[0]]
+            if len(positions) == 2:
+                self.accept(",")
+                colors.append(self.color()[0])
+            self.expect("]")
+            stops += [f"({p}, {c})" for p, c in zip(positions, colors)]
+        return f"[{', '.join(stops)}]"
+
+    def normal_block(self):
+        self.expect("{")
+        name, amount, kw, declared = None, None, {}, None
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.peek()
+            v = t.value
+            if name is None and declared is None and (v in PATTERNS or v in PATTERN_FALLBACKS):
+                self.next()
+                name = PATTERN_FALLBACKS.get(v, v)
+                if v == "gradient":
+                    kw["axis"] = self.expression()
+                if self.peek().kind == "num" or self.at("-", "("):
+                    amount = self.expression()
+                continue
+            if name and self.pattern_mods(kw):
+                continue
+            if v in ("bump_size", "accuracy"):
+                self.next()
+                value = self.expression()
+                if v == "bump_size":
+                    amount = value
+                continue
+            if t.kind == "id" and name is None and declared is None:
+                self.next()
+                declared = py_name(v)
+                continue
+            self.next()
+            if self.at("{"):
+                self.skip_block()
+            self.note(f"{v} in normal", t.line)
+        if declared and not name:
+            return declared
+        if not name:
+            return None
+        kw = {k: v for k, v in kw.items() if k != "color_map"}
+        if name in ("bumps", "dents", "wrinkles", "ripples", "waves"):
+            return self.pattern_call(name, [amount or "0.5"], kw)
+        if amount:
+            kw["amount"] = amount
+        return self.pattern_call(name, [], kw)
+
+    def finish_block(self):
+        self.expect("{")
+        args, declared = {}, None
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            v = t.value
+            if v in ("ambient", "emission"):
+                args["ambient"] = self.amount()
+            elif v in ("diffuse", "phong", "phong_size", "specular", "metallic", "brilliance"):
+                if v == "metallic" and not (self.peek().kind == "num" or self.at("(")):
+                    args["metallic"] = "1"
+                    continue
+                self.accept("albedo")
+                value = self.expression()
+                if self.accept(","):
+                    self.expression()  # diffuse back side
+                if v != "brilliance":
+                    args[v] = value
+            elif v == "roughness":
+                args["roughness"] = f"min(sqrt({self.expression()}), 1)"
+            elif v == "reflection":
+                if self.accept("{"):
+                    values = []
+                    while not self.accept("}"):
+                        if self.at("fresnel", "metallic"):
+                            w = self.next().value
+                            if self.peek().kind == "num":
+                                self.next()
+                            if w == "metallic":
+                                args["metallic"] = "1"
+                            continue
+                        if self.at("falloff", "exponent"):
+                            self.next()
+                            self.expression()
+                            continue
+                        values.append(self.amount())
+                        self.accept(",")
+                    if values:
+                        args["reflection"] = values[-1]
+                else:
+                    args["reflection"] = self.amount()
+            elif v == "irid":
+                self.expect("{")
+                thickness = "0.4"
+                while not self.accept("}"):
+                    w = self.next().value
+                    if w == "thickness":
+                        thickness = self.expression()
+                    elif w == "turbulence":
+                        self.expression()
+                    elif self.tokens[self.pos - 1].kind == "num":
+                        pass
+                args["irid"] = thickness
+            elif v in ("crand", "conserve_energy"):
+                if self.peek().kind == "num":
+                    self.next()
+            elif v == "subsurface":
+                self.skip_block()
+                args["subsurface"] = "0.5"
+            elif t.kind == "id" and declared is None and not args:
+                declared = py_name(v)
+            else:
+                if self.at("{"):
+                    self.skip_block()
+                self.note(f"{v} in finish", t.line)
+        if declared and not args:
+            return declared
+        return "finish(" + ", ".join(f"{k}={v}" for k, v in args.items()) + ")"
+
+    def amount(self):
+        """A number, or a colour whose brightest part is used."""
+        if self.at("color", "colour", "rgb", "rgbf", "rgbt", "rgbft", "red", "green", "blue") \
+                or self.at("<"):
+            return f"max({self.color()[0]})"
+        return self.expression()
+
+    def interior_block(self):
+        self.expect("{")
+        args, media = {}, []
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            v = t.value
+            if v in ("ior", "fade_distance"):
+                args[v] = self.expression()
+            elif v == "fade_color" or v == "fade_colour":
+                args["fade_color"] = self.color()[0]
+            elif v in ("fade_power", "dispersion", "dispersion_samples", "caustics"):
+                self.expression()
+            elif v == "media":
+                media.append(self.media_block())
+            elif t.kind == "id" and not self.at("{"):
+                self.note(f"the declared interior {v}", t.line)
+            else:
+                self.skip_block()
+        if media:
+            args["media"] = media[0] if len(media) == 1 else f"[{', '.join(media)}]"
+        return "interior(" + ", ".join(f"{k}={v}" for k, v in args.items()) + ")"
+
+    def media_block(self):
+        self.expect("{")
+        args = {}
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            v = t.value
+            if v in ("emission", "absorption"):
+                args[v] = self.color()[0]
+            elif v == "scattering":
+                self.expect("{")
+                self.expression()
+                self.accept(",")
+                args["scattering"] = self.color()[0]
+                while not self.accept("}"):
+                    w = self.next().value
+                    if w == "eccentricity":
+                        args["eccentricity"] = self.expression()
+                    elif w == "extinction":
+                        self.expression()
+            elif v == "density":
+                self.expect("{")
+                name, kw = None, {}
+                while not self.accept("}"):
+                    d = self.peek()
+                    if name is None and (d.value in PATTERNS or d.value in PATTERN_FALLBACKS):
+                        self.next()
+                        name = PATTERN_FALLBACKS.get(d.value, d.value)
+                        if d.value == "gradient":
+                            kw["axis"] = self.expression()
+                        continue
+                    if self.pattern_mods(kw):
+                        continue
+                    self.next()
+                    if self.at("{"):
+                        self.skip_block()
+                if name and "density" not in args:
+                    kw.pop("color_map", None)
+                    args["density"] = self.pattern_call(name, [], kw)
+            elif v in ("method", "intervals", "samples", "confidence", "variance", "ratio",
+                       "jitter", "aa_level", "aa_threshold"):
+                self.expression()
+                if self.accept(","):
+                    self.expression()
+            elif v in ("translate", "rotate", "scale"):
+                self.expression()
+            else:
+                if self.at("{"):
+                    self.skip_block()
+                self.note(f"{v} in media", t.line)
+        return "media(" + ", ".join(f"{k}={v}" for k, v in args.items()) + ")"
+
+    # -- camera, lights, background ----------------------------------------------------
+
+    def camera(self, line):
+        self.expect("{")
+        kind, loc, look, angle, sky, aperture, focal = "perspective", "vec(0, 0, 0)", None, None, None, None, None
+        direction, right = None, None
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            v = t.value
+            if v in ("perspective", "orthographic", "fisheye", "spherical", "panoramic",
+                     "ultra_wide_angle", "omnimax", "cylinder", "mesh_camera", "user_defined"):
+                if v in ("ultra_wide_angle", "omnimax"):
+                    v = "fisheye"
+                if v == "cylinder":
+                    self.expression()
+                    v = "panoramic"
+                if v in ("mesh_camera", "user_defined"):
+                    self.skip_block()
+                    self.note(f"{v} camera", t.line)
+                    continue
+                kind = v
+            elif v == "location":
+                loc = self.expression()
+            elif v == "look_at":
+                look = self.expression()
+            elif v == "angle":
+                angle = self.expression()
+                if self.peek().kind == "num":
+                    self.expression()  # vertical angle
+            elif v == "sky":
+                sky = self.expression()
+            elif v == "direction":
+                direction = self.expression()
+            elif v == "right":
+                right = self.expression()
+            elif v == "up":
+                self.expression()
+            elif v == "aperture":
+                aperture = self.expression()
+            elif v == "focal_point":
+                focal = self.expression()
+            elif v in ("blur_samples", "variance", "confidence"):
+                self.expression()
+                if self.accept(","):
+                    self.expression()
+            elif v == "translate":
+                d = self.expression()
+                loc = f"vec({loc}) + vec({d})"
+                look = f"vec({look}) + vec({d})" if look else None
+            elif v == "rotate":
+                r = self.expression()
+                loc = f"vrotate({loc}, {r})"
+                look = f"vrotate({look}, {r})" if look else None
+            elif v == "normal":
+                self.skip_block()
+            elif t.kind == "id" and not self.at("{"):
+                self.note(f"the declared camera {v}", t.line)
+            else:
+                self.skip_block()
+                self.note(f"{v} in camera", t.line)
+        args = [f"location={loc}"]
+        args.append(f"look_at={look}" if look else f"look_at=vec({loc}) + vec({direction or '(0, 0, 1)'})")
+        if kind != "perspective":
+            args.append(f'type="{kind}"')
+        if angle:
+            args.append(f"angle={angle}")
+        elif kind == "perspective" and (direction or right):
+            args.append(f"angle=degrees(2 * atan(vlength({right or '(1.33, 0, 0)'}) / "
+                        f"(2 * vlength({direction or '(0, 0, 1)'}))))")
+        if sky:
+            args.append(f"sky={sky}")
+        if aperture:
+            args.append(f"aperture={aperture}")
+            if focal:
+                args.append(f"focal_point={focal}")
+        self.emit(f"camera({', '.join(args)})")
+
+    def light_source(self, line):
+        self.expect("{")
+        loc = self.expression()
+        self.accept(",")
+        color = "White"
+        if not self.at("}") and not self.at("spotlight", "parallel", "area_light", "shadowless",
+                                              "translate", "rotate", "point_at"):
+            color = self.color()[0]
+        kind, point_at, radius, falloff, size = "point", None, None, None, None
+        shadowless, fade_d, fade_p, looks_like = False, None, None, None
+        transforms = []
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            v = t.value
+            if v in ("spotlight", "cylinder"):
+                kind = "spot"
+            elif v == "parallel":
+                kind = "parallel"
+            elif v == "point_at":
+                point_at = self.expression()
+            elif v == "radius":
+                radius = self.expression()
+            elif v == "falloff":
+                falloff = self.expression()
+            elif v == "area_light":
+                a = self.expression(); self.accept(",")
+                b = self.expression(); self.accept(",")
+                self.expression(); self.accept(",")
+                self.expression()
+                size = f"max(vlength({a}), vlength({b})) / 2"
+            elif v in ("adaptive", "tightness", "area_illumination", "fade_power",
+                       "fade_distance", "jitter", "circular", "orient", "media_interaction",
+                       "media_attenuation"):
+                if v in ("jitter", "circular", "orient", "media_interaction", "media_attenuation",
+                         "area_illumination"):
+                    if self.at("on", "off", "true", "false", "yes", "no"):
+                        self.next()
+                    continue
+                value = self.expression()
+                if v == "fade_distance":
+                    fade_d = value
+                elif v == "fade_power":
+                    fade_p = value
+            elif v == "shadowless":
+                shadowless = True
+            elif v == "looks_like":
+                self.expect("{")
+                inner = None
+                while not self.accept("}"):
+                    if self.at(*SHAPES, *CSG, "object"):
+                        inner = self.object()
+                    else:
+                        self.next()
+                looks_like = inner
+            elif v in ("translate", "rotate"):
+                transforms.append((v, self.expression()))
+            elif v == "projected_through":
+                self.skip_block()
+            else:
+                if self.at("{"):
+                    self.skip_block()
+                self.note(f"{v} in light_source", t.line)
+        for op, value in transforms:
+            if op == "translate":
+                loc = f"vec({loc}) + vec({value})"
+            else:
+                loc = f"vrotate({loc}, {value})"
+        extra = ", shadowless=True" if shadowless else ""
+        if kind == "parallel":
+            self.emit(f"sun({loc}, {point_at or '(0, 0, 0)'}, color={color}, strength=pi{extra})")
+            return
+        power = f"{POV_LIGHT_POWER}"
+        falloff_kw = ""
+        if fade_d and fade_p:
+            if fade_p.strip() in ("1", "1.0"):
+                falloff_kw, power = ', falloff="linear"', f"{POV_LIGHT_POWER} * 2 * ({fade_d})"
+            elif fade_p.strip() in ("2", "2.0"):
+                falloff_kw, power = ', falloff="quadratic"', f"{POV_LIGHT_POWER} * 2 * ({fade_d}) ** 2"
+        size_kw = f", size={size}" if size else ""
+        if kind == "spot":
+            f = falloff or "70"
+            r = radius or "30"
+            self.emit(f"spotlight({loc}, {point_at or '(0, 0, 0)'}, color={color}, power={power}, "
+                      f"angle=2 * ({f}), blend=max(({f}) - ({r}), 0) / ({f}){size_kw}{falloff_kw}{extra})")
+        else:
+            self.emit(f"light({loc}, color={color}, power={power}{size_kw}{falloff_kw}{extra})")
+        if looks_like:
+            self.add_shape(f"union({looks_like}, no_shadow=True).translate({loc})")
+
+    def background(self, line):
+        self.expect("{")
+        rgb, _, _ = self.color()
+        self.expect("}")
+        self.emit(f"background({rgb}, lighting=False)")
+
+    def sky_sphere(self, line):
+        self.expect("{")
+        emitted = False
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            if t.value == "pigment" and not emitted:
+                expr, _, _ = self.pigment_block()
+                m = re.match(r"gradient\((y|vec\(0, 1, 0\)), color_map=(\[.*\])", expr)
+                if m:
+                    self.emit(f"sky_sphere({m.group(2)}, lighting=False)")
+                else:
+                    self.note("this sky_sphere pigment (using its main colour)", t.line)
+                    cm = re.search(r"color_map=\[\((.*?), (.*?)\)", expr)
+                    color = cm.group(2) if cm else ("White" if "(" in expr else expr)
+                    self.emit(f"background({color}, lighting=False)")
+                emitted = True
+            elif t.value == "pigment":
+                self.pigment_block()
+            elif t.value in ("translate", "rotate", "scale"):
+                self.expression()
+            elif t.value == "emission":
+                self.color()
+            else:
+                self.skip_block()
+
+    def fog(self, line):
+        self.expect("{")
+        distance, color = "10", "Gray50"
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            if t.value == "distance":
+                distance = self.expression()
+            elif t.value in ("color", "colour", "rgb", "rgbf", "rgbt", "rgbft"):
+                self.pos -= 1
+                color = self.color()[0]
+            elif t.value in ("fog_type", "fog_offset", "fog_alt", "up", "turbulence",
+                             "turb_depth", "omega", "lambda", "octaves"):
+                if t.value == "fog_type" and self.peek().value != "1":
+                    self.note("ground fog (fog_type 2)", t.line)
+                self.expression()
+            else:
+                self.skip_block()
+        self.emit(f"fog({distance}, color={color})")
+
+    def global_settings(self, line):
+        self.expect("{")
+        while not self.accept("}"):
+            if self.inline_directive():
+                continue
+            t = self.next()
+            if t.value in ("radiosity", "photons", "subsurface", "mm_per_unit"):
+                if self.at("{"):
+                    self.skip_block()
+                else:
+                    self.expression()
+                if t.value == "radiosity":
+                    self.emit("# radiosity: Cycles always lights the scene with global illumination")
+                continue
+            if self.at("{"):
+                self.skip_block()
+            elif t.value in ("charset",):
+                self.next()
+            elif self.peek().kind != "eof" and not self.at("}"):
+                self.amount()
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+def converted_name(path):
+    """scene.pov -> scene_pov.py, parts.inc -> parts_inc.py."""
+    stem, ext = os.path.splitext(os.path.basename(path))
+    return f"{stem}_{ext.lstrip('.').lower()}.py"
+
+
+def convert_file(path, texts=None, done=None):
+    """Convert a .pov file (and the .inc files it includes) to .py files beside them.
+
+    texts maps paths to unsaved editor contents. Returns (main .py path, all
+    POV-Ray files read) and raises PovError with .file set on errors.
+    """
+    texts = texts or {}
+    done = done if done is not None else {}
+    path = os.path.abspath(path)
+    if path in done:
+        return done[path], set(done)
+    folder = os.path.dirname(path)
+    try:
+        if path in texts:
+            source = texts[path]
+        else:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                source = fh.read()
+    except OSError as exc:
+        error = PovError(f"cannot read file: {exc.strerror}")
+        error.file = path
+        raise error from None
+
+    def resolve(name):
+        full = os.path.normpath(os.path.join(folder, name))
+        return full if os.path.isfile(full) else None
+
+    out = os.path.join(folder, converted_name(path))
+    done[path] = out
+    try:
+        conv = Converter(source, os.path.basename(path), resolve)
+        code = conv.convert()
+    except PovError as exc:
+        exc.file = path
+        raise
+    for inc, _ in conv.includes:
+        convert_file(inc, texts, done)
+    old = None
+    if os.path.isfile(out):
+        with open(out, encoding="utf-8") as fh:
+            old = fh.read()
+    if old != code:  # don't touch the file (and its time) when nothing changed
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(code)
+    return out, set(done)

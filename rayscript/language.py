@@ -15,7 +15,7 @@ import random
 import bpy
 from mathutils import Matrix, Vector
 
-from . import colors_inc, materials, patterns, sources, textures_inc
+from . import colors_inc, materials, patterns, povfuncs, sources, splines, textures_inc
 
 MESH_FILE_TYPES = (".glb", ".gltf", ".obj", ".ply", ".stl")
 SOURCE_OBJECT_TYPES = {'CURVE', 'FONT', 'MESH', 'META', 'SURFACE'}
@@ -73,6 +73,7 @@ def resolve_path(path):
 def begin(ctx):
     global _ctx
     _ctx = ctx
+    materials.set_default_finish(None)
 
 
 def end():
@@ -85,6 +86,8 @@ def end():
 # ---------------------------------------------------------------------------
 
 def vec3(value, what="vector"):
+    if isinstance(value, (int, float)):
+        return Vector((value, value, value))  # POV-Ray: a number means <n, n, n>
     try:
         x, y, z = (float(c) for c in value)
     except (TypeError, ValueError):
@@ -111,6 +114,8 @@ def _segments(value):
 def _material(value):
     if value is None or isinstance(value, materials.Material):
         return value
+    if isinstance(value, povfuncs.Missing):
+        return None
     # A bare colour or pattern is a shortcut for material(color).
     return materials.material(value)
 
@@ -272,6 +277,168 @@ def plane(normal, distance, *, material=None, name=None,
                    (no_shadow, no_image, no_reflection))
 
 
+def _points(points, size, what):
+    out = []
+    for p in points:
+        try:
+            values = tuple(float(c) for c in p)
+        except (TypeError, ValueError):
+            raise ValueError(f"{what} points must be {size} numbers each") from None
+        if len(values) != size:
+            raise ValueError(f"{what} points must be {size} numbers each, got {p!r}")
+        out.append(values)
+    return tuple(out)
+
+
+def _spline(kind):
+    if kind not in splines.SPLINES:
+        raise ValueError(f"spline must be one of {', '.join(splines.SPLINES)}")
+    return kind
+
+
+def disc(center, normal, radius, hole_radius=0.0, *, segments=None, material=None, name=None,
+         scale=None, rotate=None, translate=None,
+         no_shadow=False, no_image=False, no_reflection=False):
+    """A flat disc (with a hole, if hole_radius is given) facing normal."""
+    n = vec3(normal, "normal")
+    if n.length < 1e-12:
+        raise ValueError("disc normal must not be zero")
+    s = Shape("disc", {"center": vec3(center, "center"), "normal": n,
+                       "radius": _positive(radius, "radius"),
+                       "hole": max(float(hole_radius), 0.0), "segments": _segments(segments)})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def polygon(*points, material=None, name=None, scale=None, rotate=None, translate=None,
+            no_shadow=False, no_image=False, no_reflection=False):
+    """A flat polygon through 3D points (all in one plane)."""
+    if len(points) == 1 and not isinstance(points[0][0], (int, float)):
+        points = points[0]
+    pts = _points(points, 3, "polygon")
+    if len(pts) < 3:
+        raise ValueError("polygon needs at least 3 points")
+    s = Shape("polygon", {"points": pts})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def triangle(a, b, c, *, material=None, name=None, scale=None, rotate=None, translate=None,
+             no_shadow=False, no_image=False, no_reflection=False):
+    return polygon(a, b, c, material=material, name=name, scale=scale, rotate=rotate,
+                   translate=translate, no_shadow=no_shadow, no_image=no_image,
+                   no_reflection=no_reflection)
+
+
+def mesh2(vertices, faces, *, material=None, name=None, scale=None, rotate=None,
+          translate=None, no_shadow=False, no_image=False, no_reflection=False):
+    """A mesh from a list of vertices and faces (lists of vertex indices), as POV-Ray's mesh2."""
+    verts = _points(vertices, 3, "mesh2 vertex")
+    face_list = []
+    for f in faces:
+        idx = tuple(int(i) for i in f)
+        if len(idx) < 3 or any(i < 0 or i >= len(verts) for i in idx):
+            raise ValueError(f"mesh2 face {f!r} must have 3 or more valid vertex indices")
+        face_list.append(idx)
+    s = Shape("mesh2", {"vertices": verts, "faces": tuple(face_list)})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def prism(height1, height2, points, *, spline="linear", sweep="linear", material=None,
+          name=None, scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
+    """A shape drawn in the x-z plane with (x, z) points, swept along y from height1
+    to height2. Repeating the first point closes a part; later parts become holes.
+    sweep="conic" shrinks it towards the origin, as POV-Ray's conic_sweep."""
+    if sweep not in ("conic", "linear"):
+        raise ValueError("sweep must be linear or conic")
+    if abs(float(height1) - float(height2)) < 1e-12:
+        raise ValueError("prism heights must differ")
+    s = Shape("prism", {"height1": float(height1), "height2": float(height2),
+                        "points": _points(points, 2, "prism"), "spline": _spline(spline),
+                        "sweep": sweep})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def lathe(points, *, spline="linear", segments=None, material=None, name=None,
+          scale=None, rotate=None, translate=None,
+          no_shadow=False, no_image=False, no_reflection=False):
+    """A profile of (radius, height) points spun around the y axis, as on a lathe."""
+    s = Shape("lathe", {"points": _points(points, 2, "lathe"), "spline": _spline(spline),
+                        "segments": _segments(segments), "cap": False})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def sor(points, *, open=False, segments=None, material=None, name=None,
+        scale=None, rotate=None, translate=None,
+        no_shadow=False, no_image=False, no_reflection=False):
+    """POV-Ray's surface of revolution: a smooth curve through (radius, height) points
+    spun around the y axis. The first and last points only shape the curve."""
+    s = Shape("lathe", {"points": _points(points, 2, "sor"), "spline": "cubic",
+                        "segments": _segments(segments), "cap": not open})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def sphere_sweep(points, *, spline="linear", segments=None, material=None, name=None,
+                 scale=None, rotate=None, translate=None,
+                 no_shadow=False, no_image=False, no_reflection=False):
+    """A tube through (x, y, z, radius) points with round ends.
+    spline: linear, cubic or b_spline, as in POV-Ray."""
+    s = Shape("sphere_sweep", {"points": _points(points, 4, "sphere_sweep"),
+                               "spline": _spline(spline), "segments": _segments(segments)})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def superellipsoid(e=1.0, n=1.0, *, segments=None, material=None, name=None,
+                   scale=None, rotate=None, translate=None,
+                   no_shadow=False, no_image=False, no_reflection=False):
+    """From a sphere (1, 1) to a rounded box (small values) to a star (above 2),
+    filling the cube from -1 to 1, as POV-Ray's superellipsoid { <e, n> }."""
+    s = Shape("superellipsoid", {"e": _positive(e, "e"), "n": _positive(n, "n"),
+                                 "segments": _segments(segments)})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def height_field(source, *, resolution=256, water_level=0.0, material=None, name=None,
+                 scale=None, rotate=None, translate=None,
+                 no_shadow=False, no_image=False, no_reflection=False):
+    """A landscape over x and z from 0 to 1, heights from 0 to 1: from an image
+    (brighter is higher, path relative to the scene file) or a function f(x, z)."""
+    if callable(source):
+        src = source
+    else:
+        src = _current().resolve(source)
+        if not os.path.isfile(src):
+            raise ValueError(f"height_field image not found: {source}")
+    s = Shape("height_field", {"source": src, "resolution": max(int(resolution), 2),
+                               "water_level": float(water_level)})
+    return _finish(s, material, name, scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
+def text(string, *, thickness=0.2, font=None, material=None, name=None,
+         scale=None, rotate=None, translate=None,
+         no_shadow=False, no_image=False, no_reflection=False):
+    """Text standing in the x-y plane, starting at x = 0 on the baseline, about 1 unit
+    tall, from z = 0 to thickness. font: a font file (TTF/OTF) relative to the scene
+    file; without one, Blender's own font."""
+    path = None
+    if font is not None:
+        path = _current().resolve(font)
+        if not os.path.isfile(path):
+            raise ValueError(f"font not found: {font}")
+    s = Shape("text", {"string": str(string), "thickness": _positive(thickness, "thickness"),
+                       "font": path})
+    return _finish(s, material, name or "text", scale, rotate, translate,
+                   (no_shadow, no_image, no_reflection))
+
+
 def mesh(path, *, material=None, name=None, scale=None, rotate=None, translate=None,
          no_shadow=False, no_image=False, no_reflection=False):
     """A model from a file (glTF, OBJ, PLY, STL), path relative to the scene file.
@@ -316,6 +483,8 @@ def blender_object(object_name, *, material=None, name=None,
 def _flatten(items):
     out = []
     for item in items:
+        if isinstance(item, povfuncs.Missing):
+            continue
         if isinstance(item, Shape):
             out.append(item)
         elif isinstance(item, (list, tuple)):
@@ -327,6 +496,11 @@ def _flatten(items):
 
 def _csg(kind, shapes, minimum, material, name, scale, rotate, translate, flags):
     children = _flatten(shapes)
+    missing = [s for s in shapes if isinstance(s, povfuncs.Missing)]
+    # Names RayScript doesn't have: leave out what can't be made without them.
+    if missing and (not children or kind == "intersection"
+                    or (kind == "difference" and isinstance(shapes[0], povfuncs.Missing))):
+        return povfuncs.Missing(kind)
     if len(children) < minimum:
         raise ValueError(f"{kind} needs at least {minimum} shape(s)")
     s = Shape(kind, children=children)
@@ -392,9 +566,10 @@ class WorldSpec:
     """kind: 'color', 'image', 'gradient' (sky_sphere) or 'sky'."""
 
     def __init__(self, kind="color", color=(0.0, 0.0, 0.0), strength=1.0, image=None,
-                 rotation=0.0, stops=(), sun=None):
+                 rotation=0.0, stops=(), sun=None, lighting=True):
         self.kind, self.color, self.strength = kind, color, strength
         self.image, self.rotation, self.stops, self.sun = image, rotation, stops, sun
+        self.lighting = lighting  # False: only seen, as POV-Ray's background without radiosity
 
 
 class FogSpec:
@@ -403,9 +578,10 @@ class FogSpec:
 
 
 class RenderSpec:
-    def __init__(self, width, height, samples, denoise, transparent, output):
+    def __init__(self, width, height, samples, denoise, transparent, output, look):
         self.width, self.height, self.samples = width, height, samples
         self.denoise, self.transparent, self.output = denoise, transparent, output
+        self.look = look
 
 
 def _light_color(color):
@@ -498,9 +674,11 @@ def sun(location, point_at=(0, 0, 0), *, color=(1, 1, 1), strength=3.0, angle=0.
         max(float(angle), 0.0), shadowless=bool(shadowless)))
 
 
-def background(color, *, strength=1.0):
-    """Flat background colour that also lights the scene. Default is black."""
-    _current().world = WorldSpec("color", color=_light_color(color), strength=float(strength))
+def background(color, *, strength=1.0, lighting=True):
+    """Flat background colour. Default is black. It also lights the scene
+    unless lighting=False (as POV-Ray's background, which is only seen)."""
+    _current().world = WorldSpec("color", color=_light_color(color), strength=float(strength),
+                                 lighting=bool(lighting))
 
 
 def environment(path, *, strength=1.0, rotation=0.0):
@@ -512,11 +690,12 @@ def environment(path, *, strength=1.0, rotation=0.0):
                                  rotation=float(rotation))
 
 
-def sky_sphere(color_map, *, strength=1.0):
+def sky_sphere(color_map, *, strength=1.0, lighting=True):
     """Gradient sky as POV-Ray's sky_sphere with gradient y.
 
     color_map: [(height, colour), ...] with height 0 at the horizon and 1 straight up.
-    Below the horizon the sky is mirrored.
+    Below the horizon the sky is mirrored. lighting=False: only seen, not lighting
+    the scene, as in POV-Ray without radiosity.
     """
     stops = []
     for item in color_map:
@@ -527,7 +706,8 @@ def sky_sphere(color_map, *, strength=1.0):
         stops.append((min(max(float(pos), 0.0), 1.0), _light_color(color)))
     if not stops:
         raise ValueError("color_map needs at least one colour")
-    _current().world = WorldSpec("gradient", strength=float(strength), stops=tuple(sorted(stops)))
+    _current().world = WorldSpec("gradient", strength=float(strength), stops=tuple(sorted(stops)),
+                                 lighting=bool(lighting))
 
 
 def sky(sun=(1, 1, 1), *, strength=0.15):
@@ -543,12 +723,17 @@ def fog(distance, *, color=(0.8, 0.8, 0.8)):
     _current().fog = FogSpec(_positive(distance, "distance"), _light_color(color))
 
 
-def render(width=None, height=None, *, samples=None, denoise=None, transparent=None,
-           output=None):
-    """Render settings. output is the image file, relative to the scene file.
+LOOKS = {"agx": 'AgX', "filmic": 'Filmic', "standard": 'Standard'}
 
-    Settings not given keep their values in Blender.
+
+def render(width=None, height=None, *, samples=None, denoise=None, transparent=None,
+           output=None, look=None):
+    """Render settings. output is the image file, relative to the scene file.
+    look: "agx" (Blender's default, soft highlights), "filmic" or "standard"
+    (plain colours, as POV-Ray). Settings not given keep their values in Blender.
     """
+    if look is not None and look not in LOOKS:
+        raise ValueError(f"look must be one of {', '.join(LOOKS)}")
     out = None
     if output is not None:
         out = _current().resolve(output)
@@ -560,7 +745,14 @@ def render(width=None, height=None, *, samples=None, denoise=None, transparent=N
         int(_positive(samples, "samples")) if samples is not None else None,
         None if denoise is None else bool(denoise),
         None if transparent is None else bool(transparent),
-        out)
+        out, look)
+
+
+def default(*, finish=None):
+    """POV-Ray's #default: the finish for every texture() that doesn't give one."""
+    if finish is not None and not isinstance(finish, materials.Finish):
+        raise ValueError("default finish must be a finish()")
+    materials.set_default_finish(finish)
 
 
 def settings(*, segments=None, falloff=None):
@@ -606,12 +798,15 @@ def namespace():
     ns = {
         # Shapes and CSG
         "blender_object": blender_object, "box": box, "cone": cone,
-        "cylinder": cylinder, "difference": difference, "intersection": intersection,
-        "merge": merge, "mesh": mesh, "plane": plane, "sphere": sphere,
-        "torus": torus, "union": union,
+        "cylinder": cylinder, "difference": difference, "disc": disc,
+        "height_field": height_field, "intersection": intersection, "lathe": lathe,
+        "merge": merge, "mesh": mesh, "mesh2": mesh2, "plane": plane, "polygon": polygon,
+        "prism": prism, "sor": sor, "sphere": sphere, "sphere_sweep": sphere_sweep,
+        "superellipsoid": superellipsoid, "text": text, "torus": torus,
+        "triangle": triangle, "union": union,
         # Camera, lights, background, settings
         "area_light": area_light, "background": background, "camera": camera,
-        "environment": environment, "fog": fog, "light": light, "render": render,
+        "default": default, "environment": environment, "fog": fog, "light": light, "render": render,
         "settings": settings, "sky": sky, "sky_sphere": sky_sphere,
         "spotlight": spotlight, "sun": sun,
         # Materials
@@ -624,8 +819,11 @@ def namespace():
         "x": Vector((1, 0, 0)), "y": Vector((0, 1, 0)), "z": Vector((0, 0, 1)),
     }
     ns.update(patterns.PATTERNS)          # agate, bozo, ..., wood
+    ns.update(povfuncs.FUNCTIONS)         # frange, vrotate, select, ... as in POV-Ray
     ns.update(colors_inc.COLORS)          # Red, White, Gray50, ... as in colors.inc
     ns.update(textures_inc.TEXTURES)      # Gold_Metal, Glass3, Jade, ... as in textures.inc
+    from . import shapes_inc
+    ns.update(shapes_inc.shapes())        # Cube, Cylinder_Y, Hyperboloid_Y, ... as in shapes.inc
     for fn in ("acos", "asin", "atan", "atan2", "ceil", "cos", "degrees", "exp", "floor",
                "hypot", "log", "pi", "radians", "sin", "sqrt", "tan", "tau"):
         ns[fn] = getattr(math, fn)

@@ -16,6 +16,7 @@ difference(
 
 - **Needs:** Blender 5.2 LTS or later.
 - **Platforms:** macOS, Windows and Linux.
+- **POV-Ray files:** choose a `.pov` file in the panel and RayScript converts and builds it.
 - **The manual:** [MANUAL.md](MANUAL.md): getting started, the workflow, a tutorial, examples and a guide for POV-Ray users.
 - **The language:** see [LANGUAGE.md](LANGUAGE.md). Give it to an AI along with your request.
 
@@ -27,7 +28,7 @@ In Blender: **Edit › Preferences › Get Extensions**, the menu at the top rig
 
 RayScript's panel is in the 3D Viewport's sidebar (**N**), on the **RayScript** tab.
 
-- **Scene file**: the Python file to build. Choosing one builds it.
+- **Scene file**: the Python file to build, or a POV-Ray `.pov` file to convert and build. Choosing one builds it.
 - **Build Scene** runs the file and builds the scene. Everything RayScript makes goes into the **RayScript** collection; the shapes that cut others are in **RayScript Cutters** inside it, hidden. Each build replaces the last.
 - The trash button removes everything the last build made.
 - **Render** renders the image and saves it: to `output` from the scene file's `render()`, or next to the scene file with the same name and `.png`.
@@ -57,4 +58,4 @@ For RayScript's scene files (the scene file and the files it includes):
 
 ## Examples
 
-The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py` and `textures_gallery.py`.
+The `examples` folder has complete scenes, with pictures in the manual: `showcase.py`, `abstract.py`, `die.py`, `daylight.py`, `depth_of_field.py`, `panorama.py`, `still_life.py`, `lantern.py`, `textures_gallery.py`, `vases.py`, `lettering.py`, `knot.py`, `landscape.py` and `pov/tower.pov`.
